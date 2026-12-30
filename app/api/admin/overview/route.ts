@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAdminSession } from "@/lib/auth";
 import { cleanupApprovedExpiredUploads } from "@/lib/cleanup";
-import { computeMonthlySummaryJson } from "@/lib/data";
+import { computeFinanceTotals, computeMonthlySummaryJson } from "@/lib/data";
 import { getCurrentMonthIst, isValidMonthKey } from "@/lib/dates";
 import { getServerSupabase, hasSecretKey } from "@/lib/supabase";
 import {
@@ -12,6 +12,7 @@ import {
   type MonthlyOverviewRecord,
   type PrivatePlayer,
   type TeamSettings,
+  type TeamTransaction,
 } from "@/lib/types";
 
 const ApproveOverviewSchema = z.object({
@@ -56,7 +57,7 @@ export async function GET(req: NextRequest) {
   const month = isValidMonthKey(rawMonth) ? rawMonth : getCurrentMonthIst();
   const sb = getServerSupabase();
 
-  const [settingsRes, playersRes, uploadsRes, archiveRes, savedRes] =
+  const [settingsRes, playersRes, uploadsRes, archiveRes, savedRes, tasksRes, txnsRes] =
     await Promise.all([
       sb.from("team_settings").select("*").eq("id", 1).maybeSingle(),
       sb
@@ -80,6 +81,17 @@ export async function GET(req: NextRequest) {
         .select("*")
         .eq("month_key", month)
         .maybeSingle(),
+      sb
+        .from("drill_tasks")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("created_at", { ascending: true }),
+      sb
+        .from("team_transactions")
+        .select("*")
+        .order("txn_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(500),
     ]);
 
   const err =
@@ -112,6 +124,14 @@ export async function GET(req: NextRequest) {
     existingSaved: savedOverview,
   });
 
+  const transactions = txnsRes.error
+    ? []
+    : ((txnsRes.data || []) as TeamTransaction[]).map((t) => ({
+        ...t,
+        amount: Number(t.amount || 0),
+        player: t.player_id ? playerMap.get(t.player_id) || null : null,
+      }));
+
   return NextResponse.json(
     {
       ok: true,
@@ -119,6 +139,11 @@ export async function GET(req: NextRequest) {
       month,
       settings,
       players,
+      tasks: tasksRes.error ? [] : tasksRes.data || [],
+      tasksTableReady: !tasksRes.error,
+      transactions,
+      financeTotals: computeFinanceTotals(transactions),
+      transactionsTableReady: !txnsRes.error,
       uploads,
       archives,
       liveOverview,

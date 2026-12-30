@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   HelpCircle,
   Info,
   RotateCcw,
@@ -51,6 +53,8 @@ const MAX_SCALE = 4;
 
 export default function ExifSheet({
   upload,
+  siblings,
+  onSelectUpload,
   isDuplicate = false,
   canDelete = false,
   deleting = false,
@@ -58,6 +62,8 @@ export default function ExifSheet({
   onClose,
 }: {
   upload: DrillUpload;
+  siblings?: DrillUpload[];
+  onSelectUpload?: (upload: DrillUpload) => void;
   isDuplicate?: boolean;
   canDelete?: boolean;
   deleting?: boolean;
@@ -82,13 +88,37 @@ export default function ExifSheet({
   } | null>(null);
   const lastTapRef = useRef<number>(0);
 
+  const currentIndex =
+    siblings && siblings.length > 1
+      ? siblings.findIndex((s) => s.id === upload.id)
+      : -1;
+  const hasGallery = Boolean(siblings && siblings.length > 1 && onSelectUpload && currentIndex >= 0);
+
+  const goToSibling = (next: DrillUpload) => {
+    setScale(1);
+    setOffset({ x: 0, y: 0 });
+    onSelectUpload?.(next);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if (!hasGallery || !siblings) return;
+      if (e.key === "ArrowLeft") {
+        const prevIdx = (currentIndex - 1 + siblings.length) % siblings.length;
+        setScale(1);
+        setOffset({ x: 0, y: 0 });
+        onSelectUpload?.(siblings[prevIdx]);
+      } else if (e.key === "ArrowRight") {
+        const nextIdx = (currentIndex + 1) % siblings.length;
+        setScale(1);
+        setOffset({ x: 0, y: 0 });
+        onSelectUpload?.(siblings[nextIdx]);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, hasGallery, siblings, currentIndex, onSelectUpload]);
 
   const clampScale = (s: number) =>
     Math.min(MAX_SCALE, Math.max(MIN_SCALE, Number(s.toFixed(2))));
@@ -229,6 +259,11 @@ export default function ExifSheet({
           <div className="min-w-0">
             <p className="text-sm font-bold text-zinc-950 truncate">
               {upload.player?.ign || upload.player?.name || "Screenshot"}
+              {hasGallery && siblings && (
+                <span className="ml-1.5 text-xs font-medium text-zinc-400 tabular-nums">
+                  {currentIndex + 1}/{siblings.length}
+                </span>
+              )}
             </p>
             <p className="text-[11px] text-zinc-500 truncate">
               {formatShortDate(upload.drill_date)}
@@ -289,6 +324,35 @@ export default function ExifSheet({
             className="max-w-full max-h-full object-contain pointer-events-none"
           />
 
+          {hasGallery && siblings && (
+            <>
+              <button
+                type="button"
+                aria-label="Previous screenshot"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const prevIdx = (currentIndex - 1 + siblings.length) % siblings.length;
+                  goToSibling(siblings[prevIdx]);
+                }}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-zinc-900/75 hover:bg-zinc-900 text-white backdrop-blur-sm flex items-center justify-center cursor-pointer transition active:scale-95"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Next screenshot"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const nextIdx = (currentIndex + 1) % siblings.length;
+                  goToSibling(siblings[nextIdx]);
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-zinc-900/75 hover:bg-zinc-900 text-white backdrop-blur-sm flex items-center justify-center cursor-pointer transition active:scale-95"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
           {/* Floating Zoom Controls */}
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 p-1 rounded-full bg-zinc-900/85 backdrop-blur-md border border-white/10 text-white shadow-lg">
             <button
@@ -341,6 +405,34 @@ export default function ExifSheet({
             )}
           </div>
         </div>
+
+        {/* Compact thumbnail strip when viewing a player's stacked screenshots */}
+        {hasGallery && siblings && (
+          <div className="px-3 py-2 border-t border-zinc-100 bg-white flex items-center justify-center gap-1.5 overflow-x-auto shrink-0">
+            {siblings.map((s, idx) => {
+              const active = s.id === upload.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => goToSibling(s)}
+                  aria-label={`Screenshot ${idx + 1}`}
+                  className={`relative w-11 h-11 rounded-lg overflow-hidden shrink-0 cursor-pointer transition ${
+                    active
+                      ? "ring-2 ring-zinc-950 scale-105"
+                      : "opacity-60 hover:opacity-100"
+                  }`}
+                >
+                  <img
+                    src={s.public_url}
+                    alt={`Shot ${idx + 1}`}
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Collapsible EXIF Details Panel */}
         {showInfo && (

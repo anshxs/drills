@@ -75,10 +75,28 @@ values
   (5, 'slot-5', 'Glenn Player 5', 'GLENN・SUP', 'Support', '100000005', 'Utility, revive anchor & late-zone support.', 'sha256$glenn-slot-5$' || encode(digest('glenn-slot-5:5555', 'sha256'), 'hex'))
 on conflict (slot_number) do nothing;
 
--- 3. Drill Uploads (images only, max 5 per player per drill_date + compact EXIF)
+-- 3. Drill Tasks (scheduled daily or by specific weekdays, assigned to all or selected players)
+create table if not exists public.drill_tasks (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  description text,
+  max_images integer not null default 1 check (max_images between 1 and 10),
+  schedule_type text not null default 'daily' check (schedule_type in ('daily', 'days')),
+  days_of_week integer[] not null default array[]::integer[],
+  assigned_player_ids uuid[] not null default array[]::uuid[],
+  is_active boolean not null default true,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_drill_tasks_active on public.drill_tasks (is_active, sort_order asc, created_at asc);
+
+-- 4. Drill Uploads (images only, up to task.max_images per task or 5/day legacy + compact EXIF)
 create table if not exists public.drill_uploads (
   id uuid primary key default gen_random_uuid(),
   player_id uuid not null references public.players(id) on delete cascade,
+  task_id uuid references public.drill_tasks(id) on delete set null,
   drill_date date not null default current_date,
   month_key text not null check (month_key ~ '^\d{4}-\d{2}$'),
   storage_path text not null unique,
@@ -107,13 +125,15 @@ create table if not exists public.drill_uploads (
   created_at timestamptz not null default now()
 );
 
--- Safe migrations if table already existed before retention fields
+-- Safe migrations if table already existed before retention/task fields
+alter table public.drill_uploads add column if not exists task_id uuid references public.drill_tasks(id) on delete set null;
 alter table public.drill_uploads add column if not exists is_approved boolean not null default false;
 alter table public.drill_uploads add column if not exists approved_at timestamptz;
 alter table public.drill_uploads add column if not exists approved_by text;
 
 create index if not exists idx_drill_uploads_month on public.drill_uploads (month_key, drill_date desc);
 create index if not exists idx_drill_uploads_player_date on public.drill_uploads (player_id, drill_date desc);
+create index if not exists idx_drill_uploads_task_date on public.drill_uploads (task_id, player_id, drill_date);
 create index if not exists idx_drill_uploads_sha256 on public.drill_uploads (sha256_hash);
 create index if not exists idx_drill_uploads_cleanup on public.drill_uploads (is_approved, created_at);
 
@@ -136,7 +156,7 @@ create table if not exists public.drill_daily_archive (
 
 create index if not exists idx_drill_daily_archive_month on public.drill_daily_archive (month_key, drill_date desc);
 
--- DB-level enforcement: maximum 5 images per player per drill_date (active + archived)
+-- DB-level enforcement: per-task max_images when task_id is set; otherwise max 5/day legacy limit
 create or replace function public.enforce_daily_drill_limit()
 returns trigger
 language plpgsql
@@ -144,7 +164,30 @@ as $$
 declare
   active_count integer;
   archived_count integer;
+  task_max integer;
 begin
+  if new.task_id is not null then
+    select max_images
+      into task_max
+      from public.drill_tasks
+     where id = new.task_id;
+
+    if task_max is not null then
+      select count(*)
+        into active_count
+        from public.drill_uploads
+       where player_id = new.player_id
+         and drill_date = new.drill_date
+         and task_id = new.task_id;
+
+      if active_count >= task_max then
+        raise exception 'TASK_LIMIT_REACHED: Maximum % drill image(s) allowed for this task today', task_max;
+      end if;
+
+      return new;
+    end if;
+  end if;
+
   select count(*)
     into active_count
     from public.drill_uploads
@@ -186,6 +229,21 @@ create table if not exists public.monthly_overviews (
 
 create index if not exists idx_monthly_overviews_key on public.monthly_overviews (month_key desc);
 
+-- 6. Team Transactions Ledger (Scrims profit/expense & player payouts)
+create table if not exists public.team_transactions (
+  id uuid primary key default gen_random_uuid(),
+  txn_type text not null check (txn_type in ('profit', 'expense')),
+  category text not null check (category in ('scrims', 'distributed')),
+  amount numeric(12, 2) not null check (amount > 0),
+  title text not null,
+  txn_date date not null default current_date,
+  notes text,
+  player_id uuid references public.players(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_team_transactions_date on public.team_transactions (txn_date desc, created_at desc);
+
 -- 6. Updated-at triggers
 create or replace function public.touch_updated_at()
 returns trigger
@@ -213,16 +271,26 @@ drop trigger if exists trg_drill_daily_archive_updated_at on public.drill_daily_
 create trigger trg_drill_daily_archive_updated_at before update on public.drill_daily_archive
 for each row execute function public.touch_updated_at();
 
+drop trigger if exists trg_drill_tasks_updated_at on public.drill_tasks;
+create trigger trg_drill_tasks_updated_at before update on public.drill_tasks
+for each row execute function public.touch_updated_at();
+
 -- 7. Row-Level Security (RLS)
 alter table public.team_settings enable row level security;
 alter table public.players enable row level security;
+alter table public.drill_tasks enable row level security;
 alter table public.drill_uploads enable row level security;
 alter table public.drill_daily_archive enable row level security;
 alter table public.monthly_overviews enable row level security;
+alter table public.team_transactions enable row level security;
 
 -- Public READ-ONLY policies (for publishable key)
 drop policy if exists "Public read team settings" on public.team_settings;
 create policy "Public read team settings" on public.team_settings
+  for select to anon, authenticated using (true);
+
+drop policy if exists "Public read drill tasks" on public.drill_tasks;
+create policy "Public read drill tasks" on public.drill_tasks
   for select to anon, authenticated using (true);
 
 drop policy if exists "Public read drill uploads" on public.drill_uploads;
@@ -236,6 +304,10 @@ create policy "Public read drill daily archive" on public.drill_daily_archive
 drop policy if exists "Public read monthly overviews" on public.monthly_overviews;
 create policy "Public read monthly overviews" on public.monthly_overviews
   for select to anon, authenticated using (true);
+
+drop policy if exists "Public read team transactions" on public.team_transactions;
+-- NOTE: public.team_transactions intentionally has NO public policy!
+-- Individual transactions stay private to admin; only aggregate totals are computed server-side.
 
 -- NOTE: public.players intentionally has NO public policy!
 -- Phone, email, address, and pin_hash stay strictly private.

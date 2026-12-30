@@ -15,23 +15,41 @@ import {
   Download,
   Images,
   KeyRound,
+  ListChecks,
   Loader2,
   LogOut,
+  Plus,
   Save,
   Settings,
   ShieldCheck,
   Trash2,
   Users,
+  Wallet,
   X,
   XCircle,
 } from "lucide-react";
-import { formatMonthLabel, formatShortDate, getCurrentMonthIst, shiftMonth } from "@/lib/dates";
+import {
+  WEEKDAY_SHORT,
+  formatInr,
+  formatMonthLabel,
+  formatScheduleLabel,
+  formatShortDate,
+  getCurrentMonthIst,
+  getTodayIst,
+  shiftMonth,
+} from "@/lib/dates";
 import type {
+  DrillTask,
   DrillUpload,
+  FinanceTotals,
   MonthlyOverviewRecord,
   MonthlySummaryJson,
   PrivatePlayer,
+  TaskScheduleType,
   TeamSettings,
+  TeamTransaction,
+  TransactionCategory,
+  TransactionType,
 } from "@/lib/types";
 import ExifSheet, { ExifMatchBadge } from "./ExifSheet";
 import SetupNotice from "./SetupNotice";
@@ -42,10 +60,38 @@ interface AdminOverviewResponse {
   month?: string;
   settings?: TeamSettings;
   players?: PrivatePlayer[];
+  tasks?: DrillTask[];
+  tasksTableReady?: boolean;
+  transactions?: TeamTransaction[];
+  financeTotals?: FinanceTotals;
+  transactionsTableReady?: boolean;
   uploads?: DrillUpload[];
   liveOverview?: MonthlySummaryJson;
   savedOverview?: MonthlyOverviewRecord | null;
   error?: string;
+}
+
+interface TransactionDraft {
+  id?: string;
+  txn_type: TransactionType;
+  category: TransactionCategory;
+  amount: string;
+  title: string;
+  txn_date: string;
+  notes: string;
+  player_id: string;
+}
+
+interface TaskDraft {
+  id?: string;
+  title: string;
+  description: string;
+  max_images: number;
+  schedule_type: TaskScheduleType;
+  days_of_week: number[];
+  assigned_player_ids: string[];
+  is_active: boolean;
+  sort_order: number;
 }
 
 export default function AdminClient({
@@ -62,12 +108,34 @@ export default function AdminClient({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<"approve" | "roster" | "audit">("approve");
+  const [tab, setTab] = useState<"approve" | "tasks" | "money" | "roster" | "audit">("approve");
   const [settings, setSettings] = useState<TeamSettings | null>(null);
   const [players, setPlayers] = useState<PrivatePlayer[]>([]);
+  const [tasks, setTasks] = useState<DrillTask[]>([]);
+  const [tasksTableReady, setTasksTableReady] = useState(true);
+  const [transactions, setTransactions] = useState<TeamTransaction[]>([]);
+  const [financeTotals, setFinanceTotals] = useState<FinanceTotals>({
+    total: 0,
+    scrims: 0,
+    distributed: 0,
+    total_profit: 0,
+    total_expense: 0,
+    count: 0,
+  });
+  const [transactionsTableReady, setTransactionsTableReady] = useState(true);
   const [uploads, setUploads] = useState<DrillUpload[]>([]);
   const [liveOverview, setLiveOverview] = useState<MonthlySummaryJson | null>(null);
   const [savedOverview, setSavedOverview] = useState<MonthlyOverviewRecord | null>(null);
+
+  // Task manager state
+  const [editingTask, setEditingTask] = useState<TaskDraft | null>(null);
+  const [savingTask, setSavingTask] = useState(false);
+  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
+
+  // Transaction manager state
+  const [editingTxn, setEditingTxn] = useState<TransactionDraft | null>(null);
+  const [savingTxn, setSavingTxn] = useState(false);
+  const [deletingTxnId, setDeletingTxnId] = useState<string | null>(null);
 
   // Approval builder state
   const [targetDays, setTargetDays] = useState(25);
@@ -108,6 +176,15 @@ export default function AdminClient({
       }
       if (json.settings) setSettings(json.settings);
       setPlayers(json.players || []);
+      setTasks(json.tasks || []);
+      if (typeof json.tasksTableReady === "boolean") {
+        setTasksTableReady(json.tasksTableReady);
+      }
+      setTransactions(json.transactions || []);
+      if (json.financeTotals) setFinanceTotals(json.financeTotals);
+      if (typeof json.transactionsTableReady === "boolean") {
+        setTransactionsTableReady(json.transactionsTableReady);
+      }
       setUploads(json.uploads || []);
       setNowMs(Date.now());
       setLiveOverview(json.liveOverview || null);
@@ -162,6 +239,15 @@ export default function AdminClient({
         }
         if (json.settings) setSettings(json.settings);
         setPlayers(json.players || []);
+        setTasks(json.tasks || []);
+        if (typeof json.tasksTableReady === "boolean") {
+          setTasksTableReady(json.tasksTableReady);
+        }
+        setTransactions(json.transactions || []);
+        if (json.financeTotals) setFinanceTotals(json.financeTotals);
+        if (typeof json.transactionsTableReady === "boolean") {
+          setTransactionsTableReady(json.transactionsTableReady);
+        }
         setUploads(json.uploads || []);
         setNowMs(Date.now());
         setLiveOverview(json.liveOverview || null);
@@ -375,6 +461,194 @@ export default function AdminClient({
     }
   };
 
+  const openNewTask = () => {
+    setEditingTask({
+      title: "",
+      description: "",
+      max_images: 1,
+      schedule_type: "daily",
+      days_of_week: [],
+      assigned_player_ids: [],
+      is_active: true,
+      sort_order: tasks.length,
+    });
+  };
+
+  const openEditTask = (t: DrillTask) => {
+    setEditingTask({
+      id: t.id,
+      title: t.title,
+      description: t.description || "",
+      max_images: t.max_images,
+      schedule_type: t.schedule_type,
+      days_of_week: Array.isArray(t.days_of_week) ? [...t.days_of_week] : [],
+      assigned_player_ids: Array.isArray(t.assigned_player_ids)
+        ? [...t.assigned_player_ids]
+        : [],
+      is_active: t.is_active,
+      sort_order: t.sort_order ?? 0,
+    });
+  };
+
+  const handleSaveTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTask) return;
+    setSavingTask(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/admin/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editingTask),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to save task.");
+      }
+      setEditingTask(null);
+      setNotice(editingTask.id ? "Task updated." : "Task created.");
+      await loadAdmin(month);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save task.");
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
+  const handleToggleTaskActive = async (t: DrillTask) => {
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: t.id,
+          title: t.title,
+          description: t.description || "",
+          max_images: t.max_images,
+          schedule_type: t.schedule_type,
+          days_of_week: t.days_of_week || [],
+          assigned_player_ids: t.assigned_player_ids || [],
+          is_active: !t.is_active,
+          sort_order: t.sort_order ?? 0,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to update task.");
+      }
+      await loadAdmin(month);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update task.");
+    }
+  };
+
+  const handleDeleteTask = async (id: string) => {
+    setDeletingTaskId(id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/tasks?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to delete task.");
+      }
+      setNotice("Task deleted.");
+      await loadAdmin(month);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete task.");
+    } finally {
+      setDeletingTaskId(null);
+    }
+  };
+
+  const openNewTxn = () => {
+    setEditingTxn({
+      txn_type: "profit",
+      category: "scrims",
+      amount: "",
+      title: "",
+      txn_date: getTodayIst(),
+      notes: "",
+      player_id: "",
+    });
+  };
+
+  const openEditTxn = (t: TeamTransaction) => {
+    setEditingTxn({
+      id: t.id,
+      txn_type: t.txn_type,
+      category: t.category,
+      amount: String(t.amount),
+      title: t.title,
+      txn_date: t.txn_date,
+      notes: t.notes || "",
+      player_id: t.player_id || "",
+    });
+  };
+
+  const handleSaveTxn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTxn) return;
+    const numericAmount = Number(editingTxn.amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setError("Enter a valid amount greater than 0.");
+      return;
+    }
+    setSavingTxn(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/admin/transactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingTxn.id,
+          txn_type: editingTxn.txn_type,
+          category: editingTxn.category,
+          amount: numericAmount,
+          title: editingTxn.title,
+          txn_date: editingTxn.txn_date,
+          notes: editingTxn.notes || null,
+          player_id: editingTxn.player_id || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to save transaction.");
+      }
+      setEditingTxn(null);
+      setNotice(editingTxn.id ? "Transaction updated." : "Transaction added.");
+      await loadAdmin(month);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save transaction.");
+    } finally {
+      setSavingTxn(false);
+    }
+  };
+
+  const handleDeleteTxn = async (id: string) => {
+    setDeletingTxnId(id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/transactions?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || "Failed to delete transaction.");
+      }
+      setNotice("Transaction deleted.");
+      await loadAdmin(month);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete transaction.");
+    } finally {
+      setDeletingTxnId(null);
+    }
+  };
+
   const hashCounts = useMemo(() => {
     const m = new Map<string, number>();
     for (const u of uploads) {
@@ -432,11 +706,13 @@ export default function AdminClient({
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-3 p-1 rounded-full bg-zinc-200/70 gap-1">
+      <div className="grid grid-cols-3 sm:grid-cols-5 p-1 rounded-2xl sm:rounded-full bg-zinc-200/70 gap-1">
         {(
           [
-            ["approve", "Approve JSON", CheckCircle2],
-            ["roster", "Roster & PINs", Users],
+            ["approve", "Approve", CheckCircle2],
+            ["tasks", `Tasks (${tasks.length})`, ListChecks],
+            ["money", "Money", Wallet],
+            ["roster", "Roster", Users],
             ["audit", `Audit (${uploads.length})`, Images],
           ] as const
         ).map(([k, label, Icon]) => (
@@ -444,7 +720,7 @@ export default function AdminClient({
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={`py-2.5 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+            className={`py-2 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
               tab === k ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"
             }`}
           >
@@ -678,7 +954,237 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Tab 2: Roster & PINs (Private Data Visible to Coach) */}
+      {/* Tab 2: Scheduled Tasks */}
+      {tab === "tasks" && (
+        <div className="space-y-3.5">
+          <div className="bg-white border border-zinc-200/80 rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <h2 className="text-sm font-bold text-zinc-950">Drill Tasks</h2>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Assign daily or weekday-specific tasks with a max image limit per task.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openNewTask}
+              disabled={!tasksTableReady}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Task
+            </button>
+          </div>
+
+          {!tasksTableReady ? (
+            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-6 text-center text-xs text-zinc-600">
+              Run updated <code className="font-mono">drills/supabase/schema.sql</code> in Supabase SQL Editor to create the <code className="font-mono">drill_tasks</code> table.
+            </div>
+          ) : tasks.length === 0 ? (
+            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-8 text-center text-xs text-zinc-500">
+              No tasks created yet. Click <strong>New Task</strong> to assign drills to your players.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {tasks.map((t) => {
+                const assignedIds = Array.isArray(t.assigned_player_ids)
+                  ? t.assigned_player_ids
+                  : [];
+                const assignedLabel =
+                  assignedIds.length === 0
+                    ? "All players"
+                    : assignedIds
+                        .map((id) => players.find((p) => p.id === id)?.ign || "Player")
+                        .join(", ");
+
+                return (
+                  <div
+                    key={t.id}
+                    className={`bg-white border border-zinc-200/80 rounded-[22px] p-4 space-y-2.5 ${
+                      t.is_active ? "" : "opacity-60"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-zinc-950 truncate">
+                          {t.title}
+                        </p>
+                        {t.description && (
+                          <p className="text-xs text-zinc-500 mt-0.5">{t.description}</p>
+                        )}
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-zinc-100 text-[11px] font-bold text-zinc-800 shrink-0 tabular-nums">
+                        max {t.max_images}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-600">
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-50 border border-zinc-200 font-medium">
+                        {formatScheduleLabel(t.schedule_type, t.days_of_week)}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-50 border border-zinc-200 truncate max-w-full">
+                        {assignedLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1 border-t border-zinc-100">
+                      <button
+                        type="button"
+                        onClick={() => openEditTask(t)}
+                        className="px-3 py-1 rounded-full bg-zinc-950 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleTaskActive(t)}
+                        className="px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        {t.is_active ? "Pause" : "Activate"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingTaskId === t.id}
+                        onClick={() => void handleDeleteTask(t.id)}
+                        className="ml-auto p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Delete task"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Team Transactions / Money */}
+      {tab === "money" && (
+        <div className="space-y-3.5">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
+              <p className="text-[10px] font-medium text-zinc-400">Total</p>
+              <p
+                className={`text-sm font-bold tabular-nums mt-0.5 truncate ${
+                  financeTotals.total > 0
+                    ? "text-emerald-700"
+                    : financeTotals.total < 0
+                      ? "text-red-600"
+                      : "text-zinc-950"
+                }`}
+              >
+                {formatInr(financeTotals.total)}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
+              <p className="text-[10px] font-medium text-zinc-400">Scrims</p>
+              <p
+                className={`text-sm font-bold tabular-nums mt-0.5 truncate ${
+                  financeTotals.scrims > 0
+                    ? "text-emerald-700"
+                    : financeTotals.scrims < 0
+                      ? "text-red-600"
+                      : "text-zinc-950"
+                }`}
+              >
+                {formatInr(financeTotals.scrims)}
+              </p>
+            </div>
+            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
+              <p className="text-[10px] font-medium text-zinc-400">Distributed</p>
+              <p className="text-sm font-bold tabular-nums mt-0.5 truncate text-zinc-950">
+                {formatInr(financeTotals.distributed)}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-white border border-zinc-200/80 rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-2.5">
+            <div>
+              <h2 className="text-sm font-bold text-zinc-950">Transactions</h2>
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Log profit or expense under Scrims or Distributed to Players.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openNewTxn}
+              disabled={!transactionsTableReady}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Transaction
+            </button>
+          </div>
+
+          {!transactionsTableReady ? (
+            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-6 text-center text-xs text-zinc-600">
+              Run updated <code className="font-mono">drills/supabase/schema.sql</code> in Supabase SQL Editor to create the <code className="font-mono">team_transactions</code> table.
+            </div>
+          ) : transactions.length === 0 ? (
+            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-8 text-center text-xs text-zinc-500">
+              No transactions yet. Click <strong>Add Transaction</strong> to log scrims or player payouts.
+            </div>
+          ) : (
+            <div className="bg-white border border-zinc-200/80 rounded-[22px] divide-y divide-zinc-100 overflow-hidden">
+              {transactions.map((t) => {
+                const isProfit = t.txn_type === "profit";
+                return (
+                  <div
+                    key={t.id}
+                    className="p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-zinc-950 truncate">
+                        {t.title}
+                      </p>
+                      <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                        {formatShortDate(t.txn_date)} ·{" "}
+                        {t.category === "scrims"
+                          ? "Scrims"
+                          : "Distributed to Players"}
+                        {t.player?.ign ? ` · ${t.player.ign}` : ""}
+                      </p>
+                      {t.notes && (
+                        <p className="text-[10px] text-zinc-400 truncate mt-0.5">
+                          {t.notes}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`text-xs font-bold tabular-nums ${
+                          isProfit ? "text-emerald-700" : "text-red-600"
+                        }`}
+                      >
+                        {formatInr(isProfit ? t.amount : -t.amount, true)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openEditTxn(t)}
+                        className="px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-[10px] font-semibold text-zinc-700 cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingTxnId === t.id}
+                        onClick={() => void handleDeleteTxn(t.id)}
+                        className="p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
+                        aria-label="Delete transaction"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: Roster & PINs (Private Data Visible to Coach) */}
       {tab === "roster" && (
         <div className="space-y-4">
           <div className="space-y-3">
@@ -940,6 +1446,412 @@ export default function AdminClient({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Create / Edit Transaction Modal */}
+      {editingTxn && (
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+          <div
+            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-xs"
+            onClick={() => setEditingTxn(null)}
+          />
+          <form
+            onSubmit={handleSaveTxn}
+            className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] md:rounded-[28px] p-6 space-y-4 shadow-2xl pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-zinc-950">
+                {editingTxn.id ? "Edit Transaction" : "Add Transaction"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTxn(null)}
+                className="p-2 rounded-full bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Type: Profit / Expense */}
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Type
+              </label>
+              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingTxn({ ...editingTxn, txn_type: "profit" })}
+                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                    editingTxn.txn_type === "profit"
+                      ? "bg-emerald-600 text-white"
+                      : "text-zinc-600"
+                  }`}
+                >
+                  Profit (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTxn({ ...editingTxn, txn_type: "expense" })}
+                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                    editingTxn.txn_type === "expense"
+                      ? "bg-red-600 text-white"
+                      : "text-zinc-600"
+                  }`}
+                >
+                  Expense (−)
+                </button>
+              </div>
+            </div>
+
+            {/* Category */}
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Category
+              </label>
+              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingTxn({ ...editingTxn, category: "scrims" })}
+                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                    editingTxn.category === "scrims"
+                      ? "bg-white text-zinc-950 shadow-xs"
+                      : "text-zinc-500"
+                  }`}
+                >
+                  Scrims
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingTxn({ ...editingTxn, category: "distributed" })
+                  }
+                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                    editingTxn.category === "distributed"
+                      ? "bg-white text-zinc-950 shadow-xs"
+                      : "text-zinc-500"
+                  }`}
+                >
+                  Distributed to Players
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                  Amount (₹)
+                </label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  inputMode="decimal"
+                  value={editingTxn.amount}
+                  onChange={(e) =>
+                    setEditingTxn({ ...editingTxn, amount: e.target.value })
+                  }
+                  placeholder="500"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 tabular-nums"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={editingTxn.txn_date}
+                  onChange={(e) =>
+                    setEditingTxn({ ...editingTxn, txn_date: e.target.value })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Title
+              </label>
+              <input
+                required
+                value={editingTxn.title}
+                onChange={(e) =>
+                  setEditingTxn({ ...editingTxn, title: e.target.value })
+                }
+                placeholder={
+                  editingTxn.category === "scrims"
+                    ? "e.g. Evening T3 Scrims Win"
+                    : "e.g. Weekly Prize Split"
+                }
+                maxLength={80}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Player (Optional)
+              </label>
+              <select
+                value={editingTxn.player_id}
+                onChange={(e) =>
+                  setEditingTxn({ ...editingTxn, player_id: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              >
+                <option value="">— Team / All —</option>
+                {players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.ign} ({p.name})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Notes (Optional)
+              </label>
+              <textarea
+                rows={2}
+                value={editingTxn.notes}
+                onChange={(e) =>
+                  setEditingTxn({ ...editingTxn, notes: e.target.value })
+                }
+                placeholder="UPI ref, organizer name, split note..."
+                maxLength={240}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingTxn}
+              className="w-full py-3 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {savingTxn ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {editingTxn.id ? "Save Changes" : "Add Transaction"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Task Modal */}
+      {editingTask && (
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+          <div
+            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-xs"
+            onClick={() => setEditingTask(null)}
+          />
+          <form
+            onSubmit={handleSaveTask}
+            className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] md:rounded-[28px] p-6 space-y-4 shadow-2xl pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-zinc-950">
+                {editingTask.id ? "Edit Task" : "New Drill Task"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                className="p-2 rounded-full bg-zinc-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Task Title
+              </label>
+              <input
+                required
+                value={editingTask.title}
+                onChange={(e) => setEditingTask({ ...editingTask, title: e.target.value })}
+                placeholder="e.g. Training Ground Headshots"
+                maxLength={80}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Description (Optional)
+              </label>
+              <textarea
+                rows={2}
+                value={editingTask.description}
+                onChange={(e) =>
+                  setEditingTask({ ...editingTask, description: e.target.value })
+                }
+                placeholder="Short instructions for the player..."
+                maxLength={240}
+                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                  Max Images (1–10)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={editingTask.max_images}
+                  onChange={(e) =>
+                    setEditingTask({
+                      ...editingTask,
+                      max_images: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                  Sort Order
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={editingTask.sort_order}
+                  onChange={(e) =>
+                    setEditingTask({
+                      ...editingTask,
+                      sort_order: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                />
+              </div>
+            </div>
+
+            {/* Schedule selector */}
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Schedule
+              </label>
+              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
+                {(["daily", "days"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() =>
+                      setEditingTask({ ...editingTask, schedule_type: mode })
+                    }
+                    className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                      editingTask.schedule_type === mode
+                        ? "bg-white text-zinc-950 shadow-xs"
+                        : "text-zinc-500"
+                    }`}
+                  >
+                    {mode === "daily" ? "Daily" : "Select Days"}
+                  </button>
+                ))}
+              </div>
+
+              {editingTask.schedule_type === "days" && (
+                <div className="grid grid-cols-7 gap-1 pt-1">
+                  {WEEKDAY_SHORT.map((label, dayIdx) => {
+                    const active = editingTask.days_of_week.includes(dayIdx);
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          const nextDays = active
+                            ? editingTask.days_of_week.filter((d) => d !== dayIdx)
+                            : [...editingTask.days_of_week, dayIdx].sort((a, b) => a - b);
+                          setEditingTask({ ...editingTask, days_of_week: nextDays });
+                        }}
+                        className={`py-2 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                          active
+                            ? "bg-zinc-950 text-white"
+                            : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
+                        }`}
+                      >
+                        {label.slice(0, 2)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Player assignment selector */}
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold uppercase text-zinc-500">
+                Assign To
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingTask({ ...editingTask, assigned_player_ids: [] })
+                  }
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition ${
+                    editingTask.assigned_player_ids.length === 0
+                      ? "bg-zinc-950 text-white"
+                      : "bg-zinc-100 text-zinc-600"
+                  }`}
+                >
+                  All Players
+                </button>
+                {players.map((p) => {
+                  const selected = editingTask.assigned_player_ids.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        const nextIds = selected
+                          ? editingTask.assigned_player_ids.filter((id) => id !== p.id)
+                          : [...editingTask.assigned_player_ids, p.id];
+                        setEditingTask({
+                          ...editingTask,
+                          assigned_player_ids: nextIds,
+                        });
+                      }}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                        selected
+                          ? "bg-zinc-950 text-white"
+                          : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+                      }`}
+                    >
+                      {p.ign}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={
+                savingTask ||
+                (editingTask.schedule_type === "days" &&
+                  editingTask.days_of_week.length === 0)
+              }
+              className="w-full py-3 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {savingTask ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Save className="w-4 h-4" />
+              )}
+              {editingTask.id ? "Save Changes" : "Create Task"}
+            </button>
+          </form>
         </div>
       )}
 

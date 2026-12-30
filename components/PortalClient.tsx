@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   ImagePlus,
@@ -17,7 +18,13 @@ import {
   UserCog,
   X,
 } from "lucide-react";
-import { formatBytes, formatDateTimeIst, formatShortDate, getTodayIst } from "@/lib/dates";
+import {
+  formatBytes,
+  formatDateTimeIst,
+  formatScheduleLabel,
+  formatShortDate,
+  getTodayIst,
+} from "@/lib/dates";
 import { extractExifFromFile } from "@/lib/exif";
 import {
   MAX_RAW_IMAGE_BYTES,
@@ -25,6 +32,7 @@ import {
   optimizeImageForUpload,
 } from "@/lib/image-optimize";
 import type {
+  DrillTask,
   DrillUpload,
   ExtractedExifPayload,
   PrivatePlayer,
@@ -63,6 +71,7 @@ function PlayerAvatar({
 
 interface QueuedImage {
   localId: string;
+  taskId: string | null;
   optimizedFile: File;
   previewUrl: string;
   optimizedWidth: number;
@@ -70,6 +79,11 @@ interface QueuedImage {
   optimizedSizeBytes: number;
   exif: ExtractedExifPayload;
   caption: string;
+}
+
+interface WarningPopupState {
+  missingOriginal: string[];
+  mismatchedDate: string[];
 }
 
 interface PortalMeResponse {
@@ -83,6 +97,9 @@ interface PortalMeResponse {
   monthCount?: number;
   player?: PrivatePlayer;
   uploads?: DrillUpload[];
+  tasks?: DrillTask[];
+  tasksTableReady?: boolean;
+  todayTaskCounts?: Record<string, number>;
   error?: string;
 }
 
@@ -97,6 +114,9 @@ export default function PortalClient({
   const [checking, setChecking] = useState(configured);
   const [player, setPlayer] = useState<PrivatePlayer | null>(null);
   const [uploads, setUploads] = useState<DrillUpload[]>([]);
+  const [tasks, setTasks] = useState<DrillTask[]>([]);
+  const [tasksTableReady, setTasksTableReady] = useState(true);
+  const [todayTaskCounts, setTodayTaskCounts] = useState<Record<string, number>>({});
   const [today, setToday] = useState(getTodayIst());
   const [dailyLimit, setDailyLimit] = useState(5);
   const [todayCount, setTodayCount] = useState(0);
@@ -111,13 +131,15 @@ export default function PortalClient({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Upload queue
+  // Upload queue (scoped per task)
   const [queue, setQueue] = useState<QueuedImage[]>([]);
-  const [preparing, setPreparing] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [preparingTaskId, setPreparingTaskId] = useState<string | null>(null);
+  const [uploadingTaskId, setUploadingTaskId] = useState<string | null>(null);
   const [selectedUpload, setSelectedUpload] = useState<DrillUpload | null>(null);
+  const [warningPopup, setWarningPopup] = useState<WarningPopupState | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingTaskIdRef = useRef<string | null>(null);
   const queueRef = useRef<QueuedImage[]>([]);
 
   // Profile form state (players can only edit uid, address, bio, and PIN)
@@ -146,6 +168,11 @@ export default function PortalClient({
         setPlayer(json.player);
         hydrateProfileForm(json.player);
         setUploads(json.uploads || []);
+        setTasks(json.tasks || []);
+        if (typeof json.tasksTableReady === "boolean") {
+          setTasksTableReady(json.tasksTableReady);
+        }
+        setTodayTaskCounts(json.todayTaskCounts || {});
         if (json.today) setToday(json.today);
         if (typeof json.dailyLimit === "number") setDailyLimit(json.dailyLimit);
         if (typeof json.todayCount === "number") setTodayCount(json.todayCount);
@@ -175,6 +202,11 @@ export default function PortalClient({
           setPlayer(json.player);
           hydrateProfileForm(json.player);
           setUploads(json.uploads || []);
+          setTasks(json.tasks || []);
+          if (typeof json.tasksTableReady === "boolean") {
+            setTasksTableReady(json.tasksTableReady);
+          }
+          setTodayTaskCounts(json.todayTaskCounts || {});
           if (json.today) setToday(json.today);
           if (typeof json.dailyLimit === "number") setDailyLimit(json.dailyLimit);
           if (typeof json.todayCount === "number") setTodayCount(json.todayCount);
@@ -252,26 +284,41 @@ export default function PortalClient({
     setNotice("Signed out of player portal.");
   };
 
+  const openFilePickerForTask = (taskId: string) => {
+    pendingTaskIdRef.current = taskId;
+    fileInputRef.current?.click();
+  };
+
   const handleFilesSelected = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    const taskId = pendingTaskIdRef.current;
+    pendingTaskIdRef.current = null;
+    if (!fileList || fileList.length === 0 || !taskId) return;
     setError(null);
     setNotice(null);
 
-    const slotsLeft = Math.max(0, remainingToday - queue.length);
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task) {
+      setError("Task not found for upload.");
+      return;
+    }
+
+    const doneCount = todayTaskCounts[task.id] || 0;
+    const queuedCount = queue.filter((q) => q.taskId === task.id).length;
+    const slotsLeft = Math.max(0, task.max_images - doneCount - queuedCount);
     if (slotsLeft <= 0) {
-      setError(`Daily limit reached (${dailyLimit} images max per day).`);
+      setError(`Limit reached (${task.max_images} max for "${task.title}").`);
       return;
     }
 
     const chosen = Array.from(fileList);
     if (chosen.length > slotsLeft) {
       setError(
-        `Only ${slotsLeft} slot${slotsLeft === 1 ? "" : "s"} remaining today. Processing the first ${slotsLeft}.`,
+        `Only ${slotsLeft} slot${slotsLeft === 1 ? "" : "s"} left for "${task.title}". Processing the first ${slotsLeft}.`,
       );
     }
 
     const toProcess = chosen.slice(0, slotsLeft);
-    setPreparing(true);
+    setPreparingTaskId(task.id);
     try {
       const nextItems: QueuedImage[] = [];
       for (const rawFile of toProcess) {
@@ -293,6 +340,7 @@ export default function PortalClient({
 
         nextItems.push({
           localId: crypto.randomUUID(),
+          taskId: task.id,
           optimizedFile: optimized.file,
           previewUrl: optimized.previewUrl,
           optimizedWidth: optimized.optimizedWidth,
@@ -305,11 +353,39 @@ export default function PortalClient({
 
       if (nextItems.length > 0) {
         setQueue((prev) => [...prev, ...nextItems]);
+
+        const missingOriginal: string[] = [];
+        const mismatchedDate: string[] = [];
+
+        for (const item of nextItems) {
+          const noDate = !item.exif.exif_created_at;
+          const noDevice = !item.exif.exif_device;
+          if (noDate || noDevice) {
+            const reasons = [
+              noDate ? "no date" : null,
+              noDevice ? "no device" : null,
+            ]
+              .filter(Boolean)
+              .join(" & ");
+            missingOriginal.push(`${item.exif.original_filename} (${reasons})`);
+          }
+          if (item.exif.date_match_status === "mismatch") {
+            mismatchedDate.push(
+              item.exif.exif_created_at
+                ? `${item.exif.original_filename} (${formatDateTimeIst(item.exif.exif_created_at)})`
+                : item.exif.original_filename,
+            );
+          }
+        }
+
+        if (missingOriginal.length > 0 || mismatchedDate.length > 0) {
+          setWarningPopup({ missingOriginal, mismatchedDate });
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to prepare image.");
     } finally {
-      setPreparing(false);
+      setPreparingTaskId(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
@@ -322,16 +398,17 @@ export default function PortalClient({
     });
   };
 
-  const handleUploadAll = async () => {
-    if (queue.length === 0) return;
-    setUploading(true);
+  const handleUploadForTask = async (taskId: string) => {
+    const batch = queue.filter((q) => q.taskId === taskId);
+    if (batch.length === 0) return;
+    setUploadingTaskId(taskId);
     setError(null);
     setNotice(null);
 
     let successCount = 0;
-    const failed: QueuedImage[] = [];
+    const failedIds = new Set<string>();
 
-    for (const item of queue) {
+    for (const item of batch) {
       try {
         const fd = new FormData();
         fd.append("file", item.optimizedFile);
@@ -339,6 +416,7 @@ export default function PortalClient({
           "metadata",
           JSON.stringify({
             drill_date: today,
+            task_id: item.taskId,
             caption: item.caption.trim() || null,
             original_filename: item.exif.original_filename,
             original_size_bytes: item.exif.original_size_bytes,
@@ -369,18 +447,22 @@ export default function PortalClient({
         successCount += 1;
       } catch (err) {
         setError(err instanceof Error ? err.message : "Some uploads failed.");
-        failed.push(item);
+        failedIds.add(item.localId);
       }
     }
 
-    setQueue(failed);
+    const uploadedIds = new Set(
+      batch.filter((b) => !failedIds.has(b.localId)).map((b) => b.localId),
+    );
+    setQueue((prev) => prev.filter((q) => !uploadedIds.has(q.localId)));
+
     if (successCount > 0) {
       setNotice(
-        `Uploaded ${successCount} drill image${successCount === 1 ? "" : "s"} with EXIF verification!`,
+        `Uploaded ${successCount} image${successCount === 1 ? "" : "s"} with EXIF verification!`,
       );
       await fetchMe();
     }
-    setUploading(false);
+    setUploadingTaskId(null);
   };
 
   const handleDeleteUpload = async (id: string) => {
@@ -524,18 +606,10 @@ export default function PortalClient({
     );
   }
 
-  const quotaStops = Array.from({ length: dailyLimit }, (_, i) => {
-    const color =
-      i < todayCount
-        ? "#a7f3d0" // emerald-200 uploaded
-        : i < todayCount + queue.length
-          ? "#18181b" // zinc-900 queued
-          : "#f4f4f5"; // zinc-100 remaining
-    const start = (i / dailyLimit) * 100;
-    const end = ((i + 1) / dailyLimit) * 100;
-    return `${color} ${start}% ${end}%`;
-  });
-  const quotaGradient = `linear-gradient(to right, ${quotaStops.join(", ")})`;
+  const completedTasksCount = tasks.filter(
+    (t) => (todayTaskCounts[t.id] || 0) > 0,
+  ).length;
+  const taskTitleMap = new Map(tasks.map((t) => [t.id, t.title]));
 
   return (
     <div className="space-y-3 pb-8">
@@ -576,7 +650,9 @@ export default function PortalClient({
         </div>
 
         <span className="px-2.5 py-1 rounded-full bg-zinc-100 text-[11px] font-semibold text-zinc-700 tabular-nums shrink-0">
-          {todayCount}/{dailyLimit}
+          {tasks.length > 0
+            ? `${completedTasksCount}/${tasks.length} tasks`
+            : `${todayCount}/${dailyLimit}`}
         </span>
       </div>
 
@@ -589,7 +665,9 @@ export default function PortalClient({
             }`}
         >
           <Upload className="w-3 h-3" />
-          Upload ({remainingToday} left)
+          {tasks.length > 0
+            ? `Tasks (${completedTasksCount}/${tasks.length})`
+            : `Upload (${remainingToday} left)`}
         </button>
         <button
           type="button"
@@ -622,164 +700,274 @@ export default function PortalClient({
         </div>
       )}
 
-      {/* Upload Tab */}
+      {/* Hidden shared file picker triggered by whichever task card the player taps */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
+        multiple
+        onChange={(e) => void handleFilesSelected(e.target.files)}
+        className="hidden"
+      />
+
+      {/* Upload Tab — Today's Assigned Tasks */}
       {tab === "upload" && (
         <div className="space-y-3">
-          <div className="rounded-2xl bg-white p-3.5 space-y-3 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-zinc-500">
-                {formatShortDate(today)} · max {dailyLimit}/day
+          <div className="flex items-center justify-between px-0.5 text-[11px]">
+            <span className="font-medium text-zinc-500">
+              Today&apos;s Tasks · {formatShortDate(today)}
+            </span>
+            {tasks.length > 0 && (
+              <span className="text-zinc-400 tabular-nums">
+                {completedTasksCount}/{tasks.length} started
               </span>
-              <span className="font-semibold text-zinc-900 tabular-nums">
-                {todayCount + queue.length}/{dailyLimit}
-              </span>
-            </div>
-
-            {/* Seamless single-pass gradient 5-slice quota bar */}
-            <div
-              className="h-2 w-full rounded-full overflow-hidden"
-              style={{ backgroundImage: quotaGradient }}
-            />
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif"
-              multiple
-              disabled={preparing || uploading || remainingToday - queue.length <= 0}
-              onChange={(e) => void handleFilesSelected(e.target.files)}
-              className="hidden"
-            />
-
-            <button
-              type="button"
-              disabled={preparing || uploading || remainingToday - queue.length <= 0}
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-6 px-4 rounded-xl bg-zinc-50 hover:bg-zinc-100 disabled:opacity-45 flex flex-col items-center justify-center gap-1.5 transition cursor-pointer active:scale-[0.99]"
-            >
-              {preparing ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin text-zinc-600" />
-                  <span className="text-xs font-medium text-zinc-700">
-                    Reading EXIF &amp; optimizing…
-                  </span>
-                </>
-              ) : (
-                <>
-                  <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center shadow-[0_1px_2px_rgba(9,9,11,0.05)]">
-                    <ImagePlus className="w-4 h-4 text-zinc-800" />
-                  </div>
-                  <span className="text-xs font-semibold text-zinc-950">
-                    {remainingToday - queue.length > 0
-                      ? `Pick images (${remainingToday - queue.length} left)`
-                      : "Daily limit reached"}
-                  </span>
-                  <span className="text-[10px] text-zinc-400">
-                    Images only · auto-compressed · EXIF saved
-                  </span>
-                </>
-              )}
-            </button>
-
-            {/* Staged queue */}
-            {queue.length > 0 && (
-              <div className="space-y-2">
-                {queue.map((item) => {
-                  const savedPct =
-                    item.exif.original_size_bytes > 0
-                      ? Math.max(
-                        0,
-                        Math.round(
-                          ((item.exif.original_size_bytes -
-                            item.optimizedSizeBytes) /
-                            item.exif.original_size_bytes) *
-                          100,
-                        ),
-                      )
-                      : 0;
-
-                  return (
-                    <div
-                      key={item.localId}
-                      className="p-2.5 rounded-xl bg-zinc-50 flex gap-2.5"
-                    >
-                      <img
-                        src={item.previewUrl}
-                        alt="Queued drill"
-                        className="w-16 h-16 rounded-lg object-cover bg-zinc-200 shrink-0"
-                      />
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1">
-                            <ExifMatchBadge status={item.exif.date_match_status} compact />
-                            {savedPct > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-700 text-[9px] font-semibold">
-                                −{savedPct}%
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => removeQueued(item.localId)}
-                            className="p-1 rounded-full hover:bg-zinc-200 text-zinc-400 cursor-pointer"
-                            aria-label="Remove image"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-
-                        <p className="text-[10px] text-zinc-600 truncate">
-                          {item.exif.exif_created_at
-                            ? formatDateTimeIst(item.exif.exif_created_at)
-                            : "No EXIF date"}
-                          {" · "}
-                          {formatBytes(item.exif.original_size_bytes)} →{" "}
-                          {formatBytes(item.optimizedSizeBytes)}
-                        </p>
-                        <input
-                          type="text"
-                          value={item.caption}
-                          onChange={(e) =>
-                            setQueue((prev) =>
-                              prev.map((q) =>
-                                q.localId === item.localId
-                                  ? { ...q, caption: e.target.value }
-                                  : q,
-                              ),
-                            )
-                          }
-                          placeholder="Optional note"
-                          maxLength={200}
-                          className="w-full px-2.5 py-1 rounded-lg bg-white text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-900"
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-
-                <button
-                  type="button"
-                  disabled={uploading}
-                  onClick={() => void handleUploadAll()}
-                  className="w-full h-10 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
-                >
-                  {uploading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  <span>
-                    {uploading
-                      ? "Uploading…"
-                      : `Upload ${queue.length} image${queue.length === 1 ? "" : "s"}`}
-                  </span>
-                </button>
-              </div>
             )}
           </div>
 
+          {!tasksTableReady ? (
+            <div className="rounded-2xl bg-white p-5 text-center text-xs text-zinc-500 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              Re-run <code className="font-mono">supabase/schema.sql</code> to enable task-based uploads.
+            </div>
+          ) : tasks.length === 0 ? (
+            <div className="rounded-2xl bg-white p-6 text-center text-xs text-zinc-400 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              No tasks scheduled for today.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {tasks.map((task) => {
+                const taskUploadsToday = uploads.filter(
+                  (u) => u.drill_date === today && u.task_id === task.id,
+                );
+                const doneCount = todayTaskCounts[task.id] || taskUploadsToday.length;
+                const taskQueue = queue.filter((q) => q.taskId === task.id);
+                const leftCount = Math.max(
+                  0,
+                  task.max_images - doneCount - taskQueue.length,
+                );
+                const isPreparing = preparingTaskId === task.id;
+                const isUploading = uploadingTaskId === task.id;
+                const isFull = doneCount >= task.max_images;
+
+                const stops = Array.from({ length: task.max_images }, (_, i) => {
+                  const color =
+                    i < doneCount
+                      ? "#a7f3d0"
+                      : i < doneCount + taskQueue.length
+                        ? "#18181b"
+                        : "#f4f4f5";
+                  const start = (i / task.max_images) * 100;
+                  const end = ((i + 1) / task.max_images) * 100;
+                  return `${color} ${start}% ${end}%`;
+                });
+                const barGradient = `linear-gradient(to right, ${stops.join(", ")})`;
+
+                return (
+                  <div
+                    key={task.id}
+                    className="rounded-2xl bg-white p-3.5 space-y-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="text-xs font-semibold text-zinc-950 leading-snug">
+                          {task.title}
+                        </h2>
+                        {task.description && (
+                          <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                            {task.description}
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 ${isFull
+                            ? "bg-emerald-50 text-emerald-700"
+                            : doneCount > 0
+                              ? "bg-emerald-50/70 text-emerald-700"
+                              : "bg-zinc-100 text-zinc-600"
+                          }`}
+                      >
+                        {doneCount}/{task.max_images}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                      <span>
+                        {formatScheduleLabel(task.schedule_type, task.days_of_week)}
+                      </span>
+                      <span className="tabular-nums">
+                        max {task.max_images} image{task.max_images === 1 ? "" : "s"}
+                      </span>
+                    </div>
+
+                    <div
+                      className="h-1.5 w-full rounded-full overflow-hidden"
+                      style={{ backgroundImage: barGradient }}
+                    />
+
+                    {/* Already uploaded today for this task */}
+                    {taskUploadsToday.length > 0 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                        {taskUploadsToday.map((u) => (
+                          <div
+                            key={u.id}
+                            className="relative w-12 h-12 rounded-lg overflow-hidden bg-zinc-200 shrink-0"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUpload({ ...u, player })}
+                              className="w-full h-full block cursor-pointer"
+                            >
+                              <img
+                                src={u.public_url}
+                                alt={task.title}
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === u.id}
+                              onClick={() => void handleDeleteUpload(u.id)}
+                              aria-label="Delete upload"
+                              className="absolute top-0.5 right-0.5 p-0.5 rounded-full bg-black/55 hover:bg-red-600 text-white cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Pick images button for this task */}
+                    {!isFull && (
+                      <button
+                        type="button"
+                        disabled={isPreparing || isUploading || leftCount <= 0}
+                        onClick={() => openFilePickerForTask(task.id)}
+                        className="w-full h-9 px-3 rounded-xl bg-zinc-50 hover:bg-zinc-100 disabled:opacity-45 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-zinc-900 cursor-pointer active:scale-[0.99] transition"
+                      >
+                        {isPreparing ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-500" />
+                            <span>Checking EXIF…</span>
+                          </>
+                        ) : (
+                          <>
+                            <ImagePlus className="w-3.5 h-3.5 text-zinc-600" />
+                            <span>
+                              {leftCount > 0
+                                ? `Add images (${leftCount} left)`
+                                : "All slots queued"}
+                            </span>
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {/* Staged queue for this task */}
+                    {taskQueue.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        {taskQueue.map((item) => {
+                          const savedPct =
+                            item.exif.original_size_bytes > 0
+                              ? Math.max(
+                                0,
+                                Math.round(
+                                  ((item.exif.original_size_bytes -
+                                    item.optimizedSizeBytes) /
+                                    item.exif.original_size_bytes) *
+                                  100,
+                                ),
+                              )
+                              : 0;
+
+                          return (
+                            <div
+                              key={item.localId}
+                              className="p-2 rounded-xl bg-zinc-50 flex gap-2"
+                            >
+                              <img
+                                src={item.previewUrl}
+                                alt="Queued drill"
+                                className="w-14 h-14 rounded-lg object-cover bg-zinc-200 shrink-0"
+                              />
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    <ExifMatchBadge
+                                      status={item.exif.date_match_status}
+                                      compact
+                                    />
+                                    {savedPct > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded-full bg-sky-50 text-sky-700 text-[9px] font-semibold">
+                                        −{savedPct}%
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeQueued(item.localId)}
+                                    className="p-1 rounded-full hover:bg-zinc-200 text-zinc-400 cursor-pointer"
+                                    aria-label="Remove image"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+
+                                <p className="text-[10px] text-zinc-500 truncate">
+                                  {item.exif.exif_created_at
+                                    ? formatDateTimeIst(item.exif.exif_created_at)
+                                    : "No EXIF date"}
+                                  {" · "}
+                                  {formatBytes(item.exif.original_size_bytes)} →{" "}
+                                  {formatBytes(item.optimizedSizeBytes)}
+                                </p>
+                                <input
+                                  type="text"
+                                  value={item.caption}
+                                  onChange={(e) =>
+                                    setQueue((prev) =>
+                                      prev.map((q) =>
+                                        q.localId === item.localId
+                                          ? { ...q, caption: e.target.value }
+                                          : q,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="Optional note"
+                                  maxLength={200}
+                                  className="w-full px-2 py-1 rounded-lg bg-white text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-1 focus:ring-zinc-900"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          disabled={isUploading}
+                          onClick={() => void handleUploadForTask(task.id)}
+                          className="w-full h-9 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
+                        >
+                          {isUploading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isUploading
+                              ? "Uploading…"
+                              : `Upload ${taskQueue.length} image${taskQueue.length === 1 ? "" : "s"}`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Player's uploaded images */}
-          <div className="space-y-2">
+          <div className="space-y-2 pt-1">
             <div className="flex items-center justify-between px-0.5">
               <h3 className="text-xs font-medium text-zinc-500">
                 My Uploads
@@ -795,41 +983,51 @@ export default function PortalClient({
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
-                {uploads.map((u) => (
-                  <div
-                    key={u.id}
-                    className="group relative aspect-square rounded-2xl overflow-hidden bg-zinc-200 shadow-[0_1px_2px_rgba(9,9,11,0.04)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setSelectedUpload({ ...u, player })}
-                      className="w-full h-full block cursor-pointer"
+                {uploads.map((u) => {
+                  const taskTitle = u.task_id ? taskTitleMap.get(u.task_id) : null;
+                  return (
+                    <div
+                      key={u.id}
+                      className="group relative aspect-square rounded-2xl overflow-hidden bg-zinc-200 shadow-[0_1px_2px_rgba(9,9,11,0.04)]"
                     >
-                      <img
-                        src={u.public_url}
-                        alt={u.caption || "Drill upload"}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    </button>
-                    <div className="absolute top-2 left-2 pointer-events-none">
-                      <ExifMatchBadge status={u.date_match_status} compact />
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2.5 pt-6 pb-2 flex items-end justify-between gap-2 pointer-events-none">
-                      <span className="text-[11px] font-semibold text-white truncate">
-                        {formatShortDate(u.drill_date)}
-                      </span>
                       <button
                         type="button"
-                        disabled={deletingId === u.id}
-                        onClick={() => void handleDeleteUpload(u.id)}
-                        className="pointer-events-auto p-1 rounded-full bg-black/40 hover:bg-red-600 text-white/90 cursor-pointer transition"
-                        aria-label="Delete upload"
+                        onClick={() => setSelectedUpload({ ...u, player })}
+                        className="w-full h-full block cursor-pointer"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <img
+                          src={u.public_url}
+                          alt={u.caption || taskTitle || "Drill upload"}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
                       </button>
+                      <div className="absolute top-2 left-2 pointer-events-none">
+                        <ExifMatchBadge status={u.date_match_status} compact />
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2.5 pt-6 pb-2 flex items-end justify-between gap-2 pointer-events-none">
+                        <div className="min-w-0">
+                          {taskTitle && (
+                            <p className="text-[10px] font-semibold text-white truncate leading-tight">
+                              {taskTitle}
+                            </p>
+                          )}
+                          <span className="text-[10px] text-white/80 truncate block leading-tight">
+                            {formatShortDate(u.drill_date)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={deletingId === u.id}
+                          onClick={() => void handleDeleteUpload(u.id)}
+                          className="pointer-events-auto p-1 rounded-full bg-black/40 hover:bg-red-600 text-white/90 cursor-pointer transition shrink-0"
+                          aria-label="Delete upload"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -965,6 +1163,67 @@ export default function PortalClient({
             <span>{savingProfile ? "Saving…" : "Save Changes"}</span>
           </button>
         </form>
+      )}
+
+      {warningPopup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs"
+          onClick={() => setWarningPopup(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl bg-white p-5 shadow-2xl text-center space-y-3"
+          >
+            <div className="mx-auto w-10 h-10 rounded-full bg-red-50 flex items-center justify-center">
+              <AlertTriangle className="w-5 h-5 text-red-600" />
+            </div>
+
+            {warningPopup.missingOriginal.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-zinc-950 leading-snug">
+                  original chadha laude
+                </p>
+                <div className="space-y-0.5 text-[11px] text-zinc-500">
+                  {warningPopup.missingOriginal.map((entry, idx) => (
+                    <p key={`orig-${entry}-${idx}`} className="truncate">
+                      {entry}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {warningPopup.missingOriginal.length > 0 &&
+              warningPopup.mismatchedDate.length > 0 && (
+                <div className="border-t border-zinc-100" />
+              )}
+
+            {warningPopup.mismatchedDate.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-zinc-950 leading-snug">
+                  Achha laude , puraana screenshot chipka raha hai ... teri bund todh dunga
+                </p>
+                <div className="space-y-0.5 text-[11px] text-zinc-500">
+                  {warningPopup.mismatchedDate.map((entry, idx) => (
+                    <p key={`date-${entry}-${idx}`} className="truncate">
+                      {entry}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setWarningPopup(null)}
+              className="w-full h-9 rounded-full bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold cursor-pointer active:scale-[0.98] transition"
+            >
+              Theek hai bhai
+            </button>
+          </div>
+        </div>
       )}
 
       {selectedUpload && (

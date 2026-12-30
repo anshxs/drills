@@ -2,14 +2,16 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getPlayerSession } from "@/lib/auth";
-import { getTodayIst, isValidDateKey } from "@/lib/dates";
+import { getTodayIst, isTaskScheduledForDate, isValidDateKey } from "@/lib/dates";
 import { detectImageMimeFromBytes, extForMime } from "@/lib/magic-bytes";
 import { DRILL_BUCKET, getServerSupabase, hasSecretKey } from "@/lib/supabase";
+import type { DrillTask } from "@/lib/types";
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB optimized image max
 
 const MetaSchema = z.object({
   drill_date: z.string().optional(),
+  task_id: z.string().uuid().optional().nullable(),
   caption: z.string().max(200).optional().nullable(),
   original_filename: z.string().max(120).optional().nullable(),
   original_size_bytes: z.number().nonnegative().optional(),
@@ -123,36 +125,82 @@ export async function POST(req: NextRequest) {
   const monthKey = drillDate.slice(0, 7);
 
   const sb = getServerSupabase();
+  let validatedTaskId: string | null = null;
 
-  // Check daily image limit (active + archived so purged approved images still count)
-  const [settingsRes, countRes, archiveRes] = await Promise.all([
-    sb.from("team_settings").select("daily_image_limit").eq("id", 1).maybeSingle(),
-    sb
+  if (meta.task_id) {
+    const { data: taskRow, error: taskErr } = await sb
+      .from("drill_tasks")
+      .select("*")
+      .eq("id", meta.task_id)
+      .maybeSingle();
+
+    if (taskErr || !taskRow) {
+      return NextResponse.json(
+        { ok: false, error: "Selected task was not found." },
+        { status: 404 },
+      );
+    }
+
+    const task = taskRow as DrillTask;
+    const assigned = Array.isArray(task.assigned_player_ids) ? task.assigned_player_ids : [];
+    const forPlayer = assigned.length === 0 || assigned.includes(session.playerId);
+
+    if (!forPlayer || !isTaskScheduledForDate(task, drillDate)) {
+      return NextResponse.json(
+        { ok: false, error: "This task is not assigned to you today." },
+        { status: 403 },
+      );
+    }
+
+    const { count: taskCount } = await sb
       .from("drill_uploads")
       .select("id", { count: "exact", head: true })
       .eq("player_id", session.playerId)
-      .eq("drill_date", drillDate),
-    sb
-      .from("drill_daily_archive")
-      .select("images_count")
-      .eq("player_id", session.playerId)
       .eq("drill_date", drillDate)
-      .maybeSingle(),
-  ]);
+      .eq("task_id", task.id);
 
-  const dailyLimit = Math.min(
-    5,
-    Math.max(1, Number(settingsRes.data?.daily_image_limit ?? 5)),
-  );
-  const archivedToday = archiveRes.error ? 0 : Number(archiveRes.data?.images_count ?? 0);
-  if ((countRes.count ?? 0) + archivedToday >= dailyLimit) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: `Daily limit reached (${dailyLimit} images max per player for ${drillDate}).`,
-      },
-      { status: 409 },
+    if ((taskCount ?? 0) >= task.max_images) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Task limit reached (${task.max_images} image${task.max_images === 1 ? "" : "s"} max for "${task.title}").`,
+        },
+        { status: 409 },
+      );
+    }
+
+    validatedTaskId = task.id;
+  } else {
+    // Legacy non-task upload limit check (active + archived so purged approved images still count)
+    const [settingsRes, countRes, archiveRes] = await Promise.all([
+      sb.from("team_settings").select("daily_image_limit").eq("id", 1).maybeSingle(),
+      sb
+        .from("drill_uploads")
+        .select("id", { count: "exact", head: true })
+        .eq("player_id", session.playerId)
+        .eq("drill_date", drillDate),
+      sb
+        .from("drill_daily_archive")
+        .select("images_count")
+        .eq("player_id", session.playerId)
+        .eq("drill_date", drillDate)
+        .maybeSingle(),
+    ]);
+
+    const dailyLimit = Math.min(
+      5,
+      Math.max(1, Number(settingsRes.data?.daily_image_limit ?? 5)),
     );
+    const archivedToday = archiveRes.error ? 0 : Number(archiveRes.data?.images_count ?? 0);
+    if ((countRes.count ?? 0) + archivedToday >= dailyLimit) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Daily limit reached (${dailyLimit} images max per player for ${drillDate}).`,
+        },
+        { status: 409 },
+      );
+    }
   }
 
   const ext = extForMime(detectedMime);
@@ -206,6 +254,7 @@ export async function POST(req: NextRequest) {
     .from("drill_uploads")
     .insert({
       player_id: session.playerId,
+      task_id: validatedTaskId,
       drill_date: drillDate,
       month_key: monthKey,
       storage_path: storagePath,
@@ -234,7 +283,11 @@ export async function POST(req: NextRequest) {
 
   if (insertErr) {
     await sb.storage.from(DRILL_BUCKET).remove([storagePath]);
-    const status = insertErr.message.includes("DAILY_LIMIT_REACHED") ? 409 : 500;
+    const status =
+      insertErr.message.includes("DAILY_LIMIT_REACHED") ||
+      insertErr.message.includes("TASK_LIMIT_REACHED")
+        ? 409
+        : 500;
     return NextResponse.json(
       { ok: false, error: insertErr.message },
       { status },

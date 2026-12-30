@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getPlayerSession, hashPin, verifyPin } from "@/lib/auth";
-import { getCurrentMonthIst, getTodayIst } from "@/lib/dates";
+import { getCurrentMonthIst, getTodayIst, isTaskScheduledForDate } from "@/lib/dates";
 import { getServerSupabase, hasSecretKey } from "@/lib/supabase";
+import type { DrillTask } from "@/lib/types";
 
 const ProfileUpdateSchema = z.object({
   uid: z.string().trim().max(40).optional().nullable(),
@@ -36,7 +37,7 @@ export async function GET() {
   const today = getTodayIst();
   const month = getCurrentMonthIst();
 
-  const [playerRes, uploadsRes, archiveRes, settingsRes] = await Promise.all([
+  const [playerRes, uploadsRes, archiveRes, settingsRes, tasksRes] = await Promise.all([
     sb
       .from("players")
       .select(
@@ -56,6 +57,12 @@ export async function GET() {
       .eq("player_id", session.playerId)
       .eq("month_key", month),
     sb.from("team_settings").select("daily_image_limit").eq("id", 1).maybeSingle(),
+    sb
+      .from("drill_tasks")
+      .select("*")
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true }),
   ]);
 
   if (playerRes.error || !playerRes.data) {
@@ -71,11 +78,25 @@ export async function GET() {
     (sum, a) => sum + Number(a.images_count || 0),
     0,
   );
-  const todayCount =
-    uploads.filter((u) => u.drill_date === today).length + archivedToday;
+  const todayUploads = uploads.filter((u) => u.drill_date === today);
+  const todayCount = todayUploads.length + archivedToday;
   const monthCount =
     uploads.filter((u) => u.month_key === month).length + archivedMonth;
   const dailyLimit = Number(settingsRes.data?.daily_image_limit ?? 5);
+
+  const rawTasks = tasksRes.error ? [] : ((tasksRes.data || []) as DrillTask[]);
+  const dueTasks = rawTasks.filter((t) => {
+    const assigned = Array.isArray(t.assigned_player_ids) ? t.assigned_player_ids : [];
+    const forPlayer = assigned.length === 0 || assigned.includes(session.playerId);
+    return forPlayer && isTaskScheduledForDate(t, today);
+  });
+
+  const todayTaskCounts: Record<string, number> = {};
+  for (const u of todayUploads) {
+    if (u.task_id) {
+      todayTaskCounts[u.task_id] = (todayTaskCounts[u.task_id] || 0) + 1;
+    }
+  }
 
   return NextResponse.json(
     {
@@ -89,6 +110,9 @@ export async function GET() {
       monthCount,
       player: playerRes.data,
       uploads,
+      tasks: dueTasks,
+      tasksTableReady: !tasksRes.error,
+      todayTaskCounts,
     },
     { headers: { "Cache-Control": "no-store" } },
   );

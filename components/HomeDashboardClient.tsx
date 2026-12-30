@@ -4,10 +4,12 @@ import React, { useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  Layers,
   Loader2,
 } from "lucide-react";
 import type { PublicDashboardData } from "@/lib/data";
 import {
+  formatInr,
   formatMonthLabel,
   formatShortDate,
   shiftMonth,
@@ -67,6 +69,36 @@ export default function HomeDashboardClient({
   const [switching, setSwitching] = useState(false);
   const [selectedDay, setSelectedDay] = useState<CalendarDayEntry | null>(null);
   const [selectedUpload, setSelectedUpload] = useState<DrillUpload | null>(null);
+
+  const financeTotals = data.financeTotals || {
+    total: 0,
+    scrims: 0,
+    distributed: 0,
+    total_profit: 0,
+    total_expense: 0,
+    count: 0,
+  };
+
+  const groupedUploads = useMemo(() => {
+    const groups = new Map<string, DrillUpload[]>();
+    for (const u of data.todayUploads) {
+      const key = u.player_id || u.player?.id || u.id;
+      const list = groups.get(key);
+      if (list) list.push(u);
+      else groups.set(key, [u]);
+    }
+    return Array.from(groups.entries()).map(([playerKey, uploads]) => ({
+      playerKey,
+      player: uploads[0].player,
+      uploads,
+    }));
+  }, [data.todayUploads]);
+
+  const selectedSiblings = useMemo(() => {
+    if (!selectedUpload) return undefined;
+    const key = selectedUpload.player_id || selectedUpload.player?.id || selectedUpload.id;
+    return groupedUploads.find((g) => g.playerKey === key)?.uploads;
+  }, [selectedUpload, groupedUploads]);
 
   const hashCounts = useMemo(() => {
     const m = new Map<string, number>();
@@ -268,6 +300,48 @@ export default function HomeDashboardClient({
         )}
       </section>
 
+      {/* 3 Minimal Finance Cards: Total, Scrims, Distributed (counts only) */}
+      <section className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+          <p className="text-[10px] font-medium text-zinc-400 truncate">Total</p>
+          <p
+            className={`text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate ${
+              financeTotals.total > 0
+                ? "text-emerald-700"
+                : financeTotals.total < 0
+                  ? "text-red-600"
+                  : "text-zinc-950"
+            }`}
+          >
+            {formatInr(financeTotals.total)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+          <p className="text-[10px] font-medium text-zinc-400 truncate">Scrims</p>
+          <p
+            className={`text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate ${
+              financeTotals.scrims > 0
+                ? "text-emerald-700"
+                : financeTotals.scrims < 0
+                  ? "text-red-600"
+                  : "text-zinc-950"
+            }`}
+          >
+            {formatInr(financeTotals.scrims)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+          <p className="text-[10px] font-medium text-zinc-400 truncate">
+            Distributed
+          </p>
+          <p className="text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate text-zinc-950">
+            {formatInr(financeTotals.distributed)}
+          </p>
+        </div>
+      </section>
+
       {/* Today's Screenshots */}
       <section className="space-y-2">
         <div className="flex items-center justify-between px-0.5">
@@ -279,37 +353,91 @@ export default function HomeDashboardClient({
           </span>
         </div>
 
-        {data.todayUploads.length === 0 ? (
+        {groupedUploads.length === 0 ? (
           <div className="rounded-2xl bg-white p-7 text-center text-xs text-zinc-400 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
             No screenshots yet today.
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5">
-            {data.todayUploads.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => setSelectedUpload(u)}
-                className="group relative aspect-square rounded-2xl overflow-hidden bg-zinc-200 shadow-[0_1px_2px_rgba(9,9,11,0.04)] active:scale-[0.98] transition cursor-pointer text-left"
-              >
-                <img
-                  src={u.public_url}
-                  alt={u.player?.ign || u.player?.name || "Screenshot"}
-                  loading="lazy"
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2.5 pt-7 pb-2">
-                  <p className="text-xs font-semibold text-white truncate leading-tight">
-                    {u.player?.ign || u.player?.name || "Player"}
-                  </p>
-                  {u.player?.name && u.player.name !== u.player.ign && (
-                    <p className="text-[10px] text-white/75 truncate leading-tight mt-0.5">
-                      {u.player.name}
-                    </p>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-5 pt-3 pr-2.5">
+            {groupedUploads.map((group) => {
+              const front = group.uploads[0];
+              const count = group.uploads.length;
+              const backTwo = group.uploads[2];
+              const backOne = group.uploads[1];
+              const displayName =
+                group.player?.ign || group.player?.name || "Player";
+
+              return (
+                <button
+                  key={group.playerKey}
+                  type="button"
+                  onClick={() => setSelectedUpload(front)}
+                  aria-label={`${displayName}: ${count} screenshot${count === 1 ? "" : "s"}`}
+                  className="group relative aspect-square w-full cursor-pointer text-left focus:outline-none"
+                >
+                  {/* 3rd card peeking behind */}
+                  {backTwo && (
+                    <div className="absolute inset-0 rounded-2xl overflow-hidden bg-zinc-200 ring-1 ring-white/90 shadow-[0_3px_10px_rgba(9,9,11,0.12)] origin-center translate-x-[10px] -translate-y-[10px] rotate-[3deg] scale-[0.96] opacity-75 transition-all duration-300 ease-out group-hover:translate-x-[16px] group-hover:-translate-y-[15px] group-hover:rotate-[6deg] group-hover:opacity-90 pointer-events-none">
+                      <img
+                        src={backTwo.public_url}
+                        alt=""
+                        loading="lazy"
+                        aria-hidden="true"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
                   )}
-                </div>
-              </button>
-            ))}
+
+                  {/* 2nd card peeking behind */}
+                  {backOne && (
+                    <div className="absolute inset-0 rounded-2xl overflow-hidden bg-zinc-200 ring-1 ring-white/90 shadow-[0_3px_10px_rgba(9,9,11,0.12)] origin-center translate-x-[5px] -translate-y-[5px] rotate-[1.5deg] scale-[0.98] opacity-90 transition-all duration-300 ease-out group-hover:translate-x-[9px] group-hover:-translate-y-[8px] group-hover:rotate-[3deg] group-hover:opacity-100 pointer-events-none">
+                      <img
+                        src={backOne.public_url}
+                        alt=""
+                        loading="lazy"
+                        aria-hidden="true"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  {/* Front card */}
+                  <div
+                    className={`relative z-10 w-full h-full rounded-2xl overflow-hidden bg-zinc-200 shadow-[0_4px_14px_rgba(9,9,11,0.12)] ring-1 ring-white/70 transition-all duration-300 ease-out group-active:scale-[0.97] ${
+                      count > 1
+                        ? "group-hover:-translate-x-[2px] group-hover:translate-y-[2px] group-hover:-rotate-[1deg]"
+                        : ""
+                    }`}
+                  >
+                    <img
+                      src={front.public_url}
+                      alt={displayName}
+                      loading="lazy"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+
+                    {count > 1 && (
+                      <span className="absolute top-2 right-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white text-[10px] font-semibold tabular-nums leading-none">
+                        <Layers className="w-2.5 h-2.5" />
+                        {count}
+                      </span>
+                    )}
+
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/35 to-transparent px-2.5 pt-7 pb-2">
+                      <p className="text-xs font-semibold text-white truncate leading-tight">
+                        {displayName}
+                      </p>
+                      {group.player?.name &&
+                        group.player.name !== group.player.ign && (
+                          <p className="text-[10px] text-white/75 truncate leading-tight mt-0.5">
+                            {group.player.name}
+                          </p>
+                        )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </section>
@@ -329,6 +457,8 @@ export default function HomeDashboardClient({
       {selectedUpload && (
         <ExifSheet
           upload={selectedUpload}
+          siblings={selectedSiblings}
+          onSelectUpload={setSelectedUpload}
           isDuplicate={(hashCounts.get(selectedUpload.sha256_hash) || 0) > 1}
           onClose={() => setSelectedUpload(null)}
         />

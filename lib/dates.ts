@@ -81,3 +81,46 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+export function formatInr(amount: number, showSign = false): string {
+  const num = Number.isFinite(amount) ? amount : 0;
+  const abs = Math.abs(num);
+  const formatted = new Intl.NumberFormat("en-IN", {
+    maximumFractionDigits: abs % 1 === 0 ? 0 : 2,
+  }).format(abs);
+  if (num < 0) return `−₹${formatted}`;
+  if (showSign && num > 0) return `+₹${formatted}`;
+  return `₹${formatted}`;
+}
+
+export const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** Returns 0 (Sun) .. 6 (Sat) for a YYYY-MM-DD key (defaults to today IST). */
+export function getWeekdayForDateKey(dateKey?: string): number {
+  const key = dateKey && isValidDateKey(dateKey) ? dateKey : getTodayIst();
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function formatScheduleLabel(
+  scheduleType: "daily" | "days",
+  daysOfWeek: number[],
+): string {
+  if (scheduleType === "daily") return "Daily";
+  const sorted = Array.from(new Set(daysOfWeek))
+    .filter((d) => d >= 0 && d <= 6)
+    .sort((a, b) => a - b);
+  if (sorted.length === 0) return "No days";
+  if (sorted.length === 7) return "Daily";
+  return sorted.map((d) => WEEKDAY_SHORT[d]).join(" · ");
+}
+
+export function isTaskScheduledForDate(
+  task: { schedule_type: "daily" | "days"; days_of_week: number[]; is_active: boolean },
+  dateKey: string,
+): boolean {
+  if (!task.is_active) return false;
+  if (task.schedule_type === "daily") return true;
+  const weekday = getWeekdayForDateKey(dateKey);
+  return Array.isArray(task.days_of_week) && task.days_of_week.includes(weekday);
+}

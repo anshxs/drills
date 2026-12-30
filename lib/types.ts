@@ -31,9 +31,26 @@ export interface PrivatePlayer extends PublicPlayer {
   address: string | null;
 }
 
+export type TaskScheduleType = "daily" | "days";
+
+export interface DrillTask {
+  id: string;
+  title: string;
+  description: string | null;
+  max_images: number;
+  schedule_type: TaskScheduleType;
+  days_of_week: number[]; // 0 = Sun .. 6 = Sat
+  assigned_player_ids: string[]; // empty = all active players
+  is_active: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface DrillUpload {
   id: string;
   player_id: string;
+  task_id?: string | null;
   drill_date: string;
   month_key: string;
   storage_path: string;
@@ -167,6 +184,31 @@ export interface ExtractedExifPayload {
   original_filename: string;
   sha256_hash: string;
   date_match_status: DateMatchStatus;
+}
+
+export type TransactionType = "profit" | "expense";
+export type TransactionCategory = "scrims" | "distributed";
+
+export interface TeamTransaction {
+  id: string;
+  txn_type: TransactionType;
+  category: TransactionCategory;
+  amount: number;
+  title: string;
+  txn_date: string;
+  notes: string | null;
+  player_id: string | null;
+  created_at: string;
+  player?: Pick<PublicPlayer, "id" | "ign" | "name"> | null;
+}
+
+export interface FinanceTotals {
+  total: number; // all profit - all expense
+  scrims: number; // scrims profit - scrims expense
+  distributed: number; // distributed expense - distributed profit (net paid out)
+  total_profit: number;
+  total_expense: number;
+  count: number;
 }
 
 export const DEFAULT_TEAM_SETTINGS: TeamSettings = {

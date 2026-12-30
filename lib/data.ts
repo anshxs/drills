@@ -1,5 +1,5 @@
 import { cleanupApprovedExpiredUploads } from "./cleanup";
-import { getPublicSupabase, isSupabaseConfigured } from "./supabase";
+import { getPublicSupabase, getServerSupabase, hasSecretKey, isSupabaseConfigured } from "./supabase";
 import {
   formatMonthLabel,
   getCurrentMonthIst,
@@ -11,11 +11,13 @@ import {
   type CalendarDayEntry,
   type DrillDailyArchive,
   type DrillUpload,
+  type FinanceTotals,
   type MonthlyOverviewRecord,
   type MonthlyPlayerSummary,
   type MonthlySummaryJson,
   type PublicPlayer,
   type TeamSettings,
+  type TeamTransaction,
 } from "./types";
 
 export interface PublicDashboardData {
@@ -30,8 +32,44 @@ export interface PublicDashboardData {
   todayUploadsByPlayer: Record<string, number>;
   /** Per-day 5-slot drill attendance map (active + archived) for the calendar. */
   calendarDays: Record<string, CalendarDayEntry>;
+  /** Aggregate team finance totals only (individual transactions stay admin-only). */
+  financeTotals: FinanceTotals;
   liveOverview: MonthlySummaryJson;
   savedOverview: MonthlyOverviewRecord | null;
+}
+
+export function computeFinanceTotals(
+  transactions: TeamTransaction[],
+): FinanceTotals {
+  let totalProfit = 0;
+  let totalExpense = 0;
+  let scrimsProfit = 0;
+  let scrimsExpense = 0;
+  let distributedExpense = 0;
+  let distributedProfit = 0;
+
+  for (const t of transactions) {
+    const amt = Number(t.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    if (t.txn_type === "profit") {
+      totalProfit += amt;
+      if (t.category === "scrims") scrimsProfit += amt;
+      else distributedProfit += amt;
+    } else {
+      totalExpense += amt;
+      if (t.category === "scrims") scrimsExpense += amt;
+      else distributedExpense += amt;
+    }
+  }
+
+  return {
+    total: Number((totalProfit - totalExpense).toFixed(2)),
+    scrims: Number((scrimsProfit - scrimsExpense).toFixed(2)),
+    distributed: Number((distributedExpense - distributedProfit).toFixed(2)),
+    total_profit: Number(totalProfit.toFixed(2)),
+    total_expense: Number(totalExpense.toFixed(2)),
+    count: transactions.length,
+  };
 }
 
 function buildCalendarDays(params: {
@@ -319,6 +357,8 @@ export async function loadPublicDashboard(
     uploads: [],
   });
 
+  const emptyFinanceTotals = computeFinanceTotals([]);
+
   if (!isSupabaseConfigured()) {
     return {
       configured: false,
@@ -335,6 +375,7 @@ export async function loadPublicDashboard(
         uploads: [],
         archives: [],
       }),
+      financeTotals: emptyFinanceTotals,
       liveOverview: emptyOverview,
       savedOverview: null,
     };
@@ -345,7 +386,14 @@ export async function loadPublicDashboard(
 
   try {
     const sb = getPublicSupabase();
-    const [settingsRes, playersRes, uploadsRes, archiveRes, savedRes] =
+    const txnsQuery = hasSecretKey()
+      ? getServerSupabase()
+          .from("team_transactions")
+          .select("txn_type, category, amount")
+          .limit(2000)
+      : Promise.resolve({ data: [] as Pick<TeamTransaction, "txn_type" | "category" | "amount">[], error: null });
+
+    const [settingsRes, playersRes, uploadsRes, archiveRes, savedRes, txnsRes] =
       await Promise.all([
         sb.from("team_settings").select("*").eq("id", 1).maybeSingle(),
         sb
@@ -367,6 +415,7 @@ export async function loadPublicDashboard(
           .select("*")
           .eq("month_key", month)
           .maybeSingle(),
+        txnsQuery,
       ]);
 
     const firstErr =
@@ -387,6 +436,7 @@ export async function loadPublicDashboard(
           uploads: [],
           archives: [],
         }),
+        financeTotals: emptyFinanceTotals,
         liveOverview: emptyOverview,
         savedOverview: null,
       };
@@ -405,6 +455,10 @@ export async function loadPublicDashboard(
     const archives = archiveRes.error
       ? []
       : ((archiveRes.data || []) as DrillDailyArchive[]);
+
+    const financeTotals = txnsRes.error
+      ? emptyFinanceTotals
+      : computeFinanceTotals((txnsRes.data || []) as TeamTransaction[]);
 
     const todayUploads = uploads.filter((u) => u.drill_date === today);
 
@@ -447,6 +501,7 @@ export async function loadPublicDashboard(
       todayUploads,
       todayUploadsByPlayer,
       calendarDays,
+      financeTotals,
       liveOverview,
       savedOverview,
     };
@@ -467,6 +522,7 @@ export async function loadPublicDashboard(
         uploads: [],
         archives: [],
       }),
+      financeTotals: emptyFinanceTotals,
       liveOverview: emptyOverview,
       savedOverview: null,
     };
