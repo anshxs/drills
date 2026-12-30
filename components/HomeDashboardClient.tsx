@@ -16,12 +16,12 @@ import {
 } from "@/lib/dates";
 import type { CalendarDayEntry, DrillUpload } from "@/lib/types";
 import ExifSheet from "./ExifSheet";
+import ScrimsReportDrawer from "./ScrimsReportDrawer";
 import SetupNotice from "./SetupNotice";
 
 const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 const EMERALD_HEX = "#a7f3d0"; // emerald-200
-const PENDING_HEX = "#f4f4f5"; // zinc-100
 
 /** 4 progressive red shades for missed player slots (1 → 4/5 missed). */
 function missedHex(missedCount: number): string {
@@ -35,16 +35,11 @@ function missedHex(missedCount: number): string {
 function buildFiveSliceGradient(
   slots: Array<{ did_drill: boolean }>,
   missedCount: number,
-  isPast: boolean,
 ): string {
   const missColor = missedHex(missedCount);
   const count = slots.length || 5;
   const stops = slots.map((slot, i) => {
-    const color = slot.did_drill
-      ? EMERALD_HEX
-      : isPast
-        ? missColor
-        : PENDING_HEX;
+    const color = slot.did_drill ? EMERALD_HEX : missColor;
     const start = (i / count) * 100;
     const end = ((i + 1) / count) * 100;
     return `${color} ${start}% ${end}%`;
@@ -53,11 +48,10 @@ function buildFiveSliceGradient(
 }
 
 function dayTextClass(missedCount: number, isPast: boolean, isToday: boolean): string {
-  if (isToday) return "text-zinc-950 font-semibold";
-  if (!isPast) return "text-zinc-400 font-normal";
+  if (!isPast && !isToday) return "text-zinc-400 font-normal";
   if (missedCount >= 4) return "text-white font-semibold";
-  if (missedCount === 0) return "text-emerald-950 font-medium";
-  return "text-zinc-950 font-medium";
+  if (missedCount === 0) return isToday ? "text-emerald-950 font-semibold" : "text-emerald-950 font-medium";
+  return isToday ? "text-zinc-950 font-semibold" : "text-zinc-950 font-medium";
 }
 
 export default function HomeDashboardClient({
@@ -69,6 +63,7 @@ export default function HomeDashboardClient({
   const [switching, setSwitching] = useState(false);
   const [selectedDay, setSelectedDay] = useState<CalendarDayEntry | null>(null);
   const [selectedUpload, setSelectedUpload] = useState<DrillUpload | null>(null);
+  const [showScrimsReport, setShowScrimsReport] = useState(false);
 
   const financeTotals = data.financeTotals || {
     total: 0,
@@ -78,6 +73,7 @@ export default function HomeDashboardClient({
     total_expense: 0,
     count: 0,
   };
+  const scrimsReportDays = data.scrimsReportDays || [];
 
   const groupedUploads = useMemo(() => {
     const groups = new Map<string, DrillUpload[]>();
@@ -207,7 +203,7 @@ export default function HomeDashboardClient({
 
             const bgStyle =
               isPast || isToday
-                ? { backgroundImage: buildFiveSliceGradient(slots, missedCount, isPast) }
+                ? { backgroundImage: buildFiveSliceGradient(slots, missedCount) }
                 : undefined;
 
             return (
@@ -223,9 +219,9 @@ export default function HomeDashboardClient({
                 aria-label={`${cell.key}: ${entry?.done_count ?? 0} of 5 uploaded`}
                 className={`relative h-8 rounded-[5px] overflow-hidden flex items-center justify-center transition active:scale-95 cursor-pointer ${
                   isSelected
-                    ? "ring-2 ring-zinc-950"
+                    ? "border-4 border-zinc-950"
                     : isToday
-                      ? "ring-1 ring-zinc-900"
+                      ? "border-1 border-zinc-900"
                       : ""
                 } ${!isPast && !isToday ? "hover:bg-zinc-100" : ""}`}
               >
@@ -276,21 +272,21 @@ export default function HomeDashboardClient({
             </div>
             <div className="grid grid-cols-5 gap-1">
               {selectedDay.slots.map((s) => {
-                const isPast = selectedDay.date < data.today;
+                const isPastOrToday = selectedDay.date <= data.today;
                 return (
                   <div
                     key={s.slot_number}
                     className={`rounded-md px-1 py-1.5 text-center text-[10px] ${
                       s.did_drill
                         ? "bg-emerald-50 text-emerald-800"
-                        : isPast
+                        : isPastOrToday
                           ? "bg-red-50 text-red-700"
                           : "bg-zinc-50 text-zinc-500"
                     }`}
                   >
                     <p className="font-medium truncate">{s.ign}</p>
                     <p className="text-[9px] tabular-nums opacity-75">
-                      {s.did_drill ? `${s.images_count}` : isPast ? "Miss" : "—"}
+                      {s.did_drill ? `${s.images_count}` : isPastOrToday ? "Miss" : "—"}
                     </p>
                   </div>
                 );
@@ -318,7 +314,16 @@ export default function HomeDashboardClient({
         </div>
 
         <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
-          <p className="text-[10px] font-medium text-zinc-400 truncate">Scrims</p>
+          <div className="flex items-center justify-between gap-1">
+            <p className="text-[10px] font-medium text-zinc-400 truncate">Scrims</p>
+            <button
+              type="button"
+              onClick={() => setShowScrimsReport(true)}
+              className="text-[9px] font-medium text-blue-500 hover:text-blue-900 underline underline-offset-2 cursor-pointer shrink-0 leading-none"
+            >
+              Report
+            </button>
+          </div>
           <p
             className={`text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate ${
               financeTotals.scrims > 0
@@ -453,6 +458,14 @@ export default function HomeDashboardClient({
           Monthly JSON
         </a>
       </div>
+
+      {showScrimsReport && (
+        <ScrimsReportDrawer
+          days={scrimsReportDays}
+          total={financeTotals.scrims}
+          onClose={() => setShowScrimsReport(false)}
+        />
+      )}
 
       {selectedUpload && (
         <ExifSheet

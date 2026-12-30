@@ -6,13 +6,10 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
-  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Copy,
-  Download,
   Images,
   KeyRound,
   ListChecks,
@@ -26,7 +23,6 @@ import {
   Users,
   Wallet,
   X,
-  XCircle,
 } from "lucide-react";
 import {
   WEEKDAY_SHORT,
@@ -42,8 +38,6 @@ import type {
   DrillTask,
   DrillUpload,
   FinanceTotals,
-  MonthlyOverviewRecord,
-  MonthlySummaryJson,
   PrivatePlayer,
   TaskScheduleType,
   TeamSettings,
@@ -52,6 +46,7 @@ import type {
   TransactionType,
 } from "@/lib/types";
 import ExifSheet, { ExifMatchBadge } from "./ExifSheet";
+import ScrimsReportDrawer from "./ScrimsReportDrawer";
 import SetupNotice from "./SetupNotice";
 
 interface AdminOverviewResponse {
@@ -66,8 +61,6 @@ interface AdminOverviewResponse {
   financeTotals?: FinanceTotals;
   transactionsTableReady?: boolean;
   uploads?: DrillUpload[];
-  liveOverview?: MonthlySummaryJson;
-  savedOverview?: MonthlyOverviewRecord | null;
   error?: string;
 }
 
@@ -108,7 +101,7 @@ export default function AdminClient({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<"approve" | "tasks" | "money" | "roster" | "audit">("approve");
+  const [tab, setTab] = useState<"audit" | "tasks" | "money" | "roster">("audit");
   const [settings, setSettings] = useState<TeamSettings | null>(null);
   const [players, setPlayers] = useState<PrivatePlayer[]>([]);
   const [tasks, setTasks] = useState<DrillTask[]>([]);
@@ -124,8 +117,6 @@ export default function AdminClient({
   });
   const [transactionsTableReady, setTransactionsTableReady] = useState(true);
   const [uploads, setUploads] = useState<DrillUpload[]>([]);
-  const [liveOverview, setLiveOverview] = useState<MonthlySummaryJson | null>(null);
-  const [savedOverview, setSavedOverview] = useState<MonthlyOverviewRecord | null>(null);
 
   // Task manager state
   const [editingTask, setEditingTask] = useState<TaskDraft | null>(null);
@@ -136,15 +127,47 @@ export default function AdminClient({
   const [editingTxn, setEditingTxn] = useState<TransactionDraft | null>(null);
   const [savingTxn, setSavingTxn] = useState(false);
   const [deletingTxnId, setDeletingTxnId] = useState<string | null>(null);
+  const [showScrimsReport, setShowScrimsReport] = useState(false);
 
-  // Approval builder state
-  const [targetDays, setTargetDays] = useState(25);
-  const [approvedBy, setApprovedBy] = useState("Glenn Coach");
-  const [monthNotes, setMonthNotes] = useState("");
-  const [didMap, setDidMap] = useState<Record<string, boolean>>({});
-  const [noteMap, setNoteMap] = useState<Record<string, string>>({});
-  const [savingApproval, setSavingApproval] = useState(false);
-  const [copiedJson, setCopiedJson] = useState(false);
+  const scrimsReportDays = useMemo(() => {
+    const byDate = new Map<
+      string,
+      {
+        date: string;
+        total: number;
+        profit: number;
+        expense: number;
+        items: Array<{ id: string; txn_type: TransactionType; amount: number; title: string; txn_date: string }>;
+      }
+    >();
+    for (const t of transactions) {
+      if (t.category !== "scrims") continue;
+      const amt = Number(t.amount || 0);
+      if (!Number.isFinite(amt) || amt <= 0) continue;
+      let day = byDate.get(t.txn_date);
+      if (!day) {
+        day = { date: t.txn_date, total: 0, profit: 0, expense: 0, items: [] };
+        byDate.set(t.txn_date, day);
+      }
+      if (t.txn_type === "profit") day.profit += amt;
+      else day.expense += amt;
+      day.items.push({
+        id: t.id,
+        txn_type: t.txn_type,
+        amount: amt,
+        title: t.title,
+        txn_date: t.txn_date,
+      });
+    }
+    return Array.from(byDate.values())
+      .map((d) => ({
+        ...d,
+        profit: Number(d.profit.toFixed(2)),
+        expense: Number(d.expense.toFixed(2)),
+        total: Number((d.profit - d.expense).toFixed(2)),
+      }))
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [transactions]);
 
   // Roster editing
   const [editingPlayer, setEditingPlayer] = useState<PrivatePlayer | null>(null);
@@ -187,23 +210,6 @@ export default function AdminClient({
       }
       setUploads(json.uploads || []);
       setNowMs(Date.now());
-      setLiveOverview(json.liveOverview || null);
-      setSavedOverview(json.savedOverview || null);
-
-      const base = json.savedOverview?.summary_json ?? json.liveOverview;
-      if (base) {
-        setTargetDays(base.target_days || json.settings?.monthly_target_days || 25);
-        setApprovedBy(base.approved_by || "Glenn Coach");
-        setMonthNotes(base.notes || "");
-        const dMap: Record<string, boolean> = {};
-        const nMap: Record<string, string> = {};
-        for (const p of base.players) {
-          dMap[p.player_id] = p.did_drills;
-          nMap[p.player_id] = p.note || "";
-        }
-        setDidMap(dMap);
-        setNoteMap(nMap);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load admin data.");
     } finally {
@@ -250,23 +256,6 @@ export default function AdminClient({
         }
         setUploads(json.uploads || []);
         setNowMs(Date.now());
-        setLiveOverview(json.liveOverview || null);
-        setSavedOverview(json.savedOverview || null);
-
-        const base = json.savedOverview?.summary_json ?? json.liveOverview;
-        if (base) {
-          setTargetDays(base.target_days || json.settings?.monthly_target_days || 25);
-          setApprovedBy(base.approved_by || "Glenn Coach");
-          setMonthNotes(base.notes || "");
-          const dMap: Record<string, boolean> = {};
-          const nMap: Record<string, string> = {};
-          for (const p of base.players) {
-            dMap[p.player_id] = p.did_drills;
-            nMap[p.player_id] = p.note || "";
-          }
-          setDidMap(dMap);
-          setNoteMap(nMap);
-        }
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -300,7 +289,7 @@ export default function AdminClient({
       const res = await fetch("/api/admin/approve-uploads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, approvedBy }),
+        body: JSON.stringify({ ...payload, approvedBy: "Glenn Coach" }),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Approval failed.");
@@ -336,47 +325,6 @@ export default function AdminClient({
       setError(err instanceof Error ? err.message : "Cleanup failed.");
     } finally {
       setRunningCleanup(false);
-    }
-  };
-
-  const handleSaveOverview = async (approveFlag: boolean) => {
-    if (!liveOverview) return;
-    setSavingApproval(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await fetch("/api/admin/overview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          month,
-          target_days: targetDays,
-          approved: approveFlag,
-          approved_by: approvedBy.trim() || "Glenn Coach",
-          notes: monthNotes.trim(),
-          players: liveOverview.players.map((p) => ({
-            player_id: p.player_id,
-            did_drills: Boolean(didMap[p.player_id]),
-            note: noteMap[p.player_id] || "",
-          })),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.ok) {
-        throw new Error(json.error || "Failed to save overview.");
-      }
-      setSavedOverview(json.savedOverview);
-      const purged = Number(json.cleanup?.deletedCount ?? 0);
-      setNotice(
-        approveFlag
-          ? `Approved & saved monthly JSON for ${formatMonthLabel(month)}!${purged > 0 ? ` Purged ${purged} approved image(s) ≥24h old.` : ""}`
-          : `Saved draft JSON for ${formatMonthLabel(month)}.`,
-      );
-      await loadAdmin(month);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Save failed.");
-    } finally {
-      setSavingApproval(false);
     }
   };
 
@@ -657,71 +605,78 @@ export default function AdminClient({
     return m;
   }, [uploads]);
 
-  const jsonPreview = useMemo(
-    () => JSON.stringify(savedOverview?.summary_json ?? liveOverview ?? {}, null, 2),
-    [savedOverview, liveOverview],
-  );
-
   if (!configured || setupError) {
     return <SetupNotice setupError={setupError} />;
   }
 
   if (checking) {
     return (
-      <div className="py-24 flex flex-col items-center justify-center gap-2.5">
-        <Loader2 className="w-6 h-6 animate-spin text-zinc-400" />
-        <p className="text-xs text-zinc-500">Loading console...</p>
+      <div className="py-20 flex flex-col items-center justify-center gap-2">
+        <Loader2 className="w-5 h-5 animate-spin text-zinc-400" />
+        <p className="text-[11px] text-zinc-400">Loading…</p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 pb-6">
-      <Link
-        href="/"
-        className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-600 hover:text-zinc-950"
-      >
-        <ArrowLeft className="w-3.5 h-3.5" />
-        Back to overview
-      </Link>
-
-      <div className="bg-white border border-zinc-200/80 rounded-[28px] p-5 flex flex-wrap items-center justify-between gap-3 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
-        <div>
-          <h1 className="text-lg font-black tracking-tight text-zinc-950 flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5" />
-            Coach Admin Console
-          </h1>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            Monthly approvals, JSON snapshots, private contact profiles &amp; EXIF audit
-          </p>
-        </div>
+    <div className="space-y-3 pb-8">
+      {/* Top Bar — matches PortalClient */}
+      <div className="flex items-center justify-between px-0.5">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 transition"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          Back
+        </Link>
         <button
           type="button"
           onClick={handleLogout}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200 text-xs font-semibold text-zinc-700 cursor-pointer"
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-950 cursor-pointer transition"
         >
-          <LogOut className="w-3.5 h-3.5" />
+          <LogOut className="w-3 h-3" />
           Sign out
         </button>
       </div>
 
-      {/* Tabs */}
-      <div className="grid grid-cols-3 sm:grid-cols-5 p-1 rounded-2xl sm:rounded-full bg-zinc-200/70 gap-1">
+      {/* Compact Admin Bar */}
+      <div className="rounded-2xl bg-white p-3 flex items-center justify-between gap-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-zinc-950 text-white flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-sm font-semibold text-zinc-950 truncate leading-tight">
+              Admin
+            </h1>
+            <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+              Approvals · Tasks · Money · Roster
+            </p>
+          </div>
+        </div>
+        <span className="px-2.5 py-1 rounded-full bg-zinc-100 text-[10px] font-semibold text-zinc-700 tabular-nums shrink-0">
+          {uploads.length} imgs
+        </span>
+      </div>
+
+      {/* Sleek 4-Tab Bar */}
+      <div className="grid grid-cols-4 p-1 rounded-2xl bg-zinc-200/70 gap-0.5">
         {(
           [
-            ["approve", "Approve", CheckCircle2],
-            ["tasks", `Tasks (${tasks.length})`, ListChecks],
+            ["audit", "Audit", Images],
+            ["tasks", "Tasks", ListChecks],
             ["money", "Money", Wallet],
             ["roster", "Roster", Users],
-            ["audit", `Audit (${uploads.length})`, Images],
           ] as const
         ).map(([k, label, Icon]) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={`py-2 rounded-full text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
-              tab === k ? "bg-white text-zinc-950 shadow-xs" : "text-zinc-600"
+            className={`py-1.5 rounded-xl text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition ${
+              tab === k
+                ? "bg-white text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+                : "text-zinc-500 hover:text-zinc-800"
             }`}
           >
             <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -731,260 +686,53 @@ export default function AdminClient({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-2xl text-xs font-medium">
-          <AlertCircle className="w-4 h-4 shrink-0" />
+        <div className="flex items-center gap-2 bg-red-50 text-red-700 px-3 py-2 rounded-xl text-[11px] font-medium">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span className="flex-1">{error}</span>
           <button type="button" onClick={() => setError(null)} className="cursor-pointer">
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
           </button>
         </div>
       )}
 
       {notice && (
-        <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-2xl text-xs font-medium">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+        <div className="flex items-center gap-2 bg-emerald-50 text-emerald-700 px-3 py-2 rounded-xl text-[11px] font-medium">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span className="flex-1">{notice}</span>
           <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3 h-3" />
           </button>
-        </div>
-      )}
-
-      {/* Tab 1: Monthly Overview Approval & JSON */}
-      {tab === "approve" && liveOverview && (
-        <div className="space-y-4">
-          <div className="bg-white border border-zinc-200/80 rounded-[28px] p-5 space-y-4 shadow-[0_1px_2px_rgba(9,9,11,0.025)]">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex items-center gap-1 p-1 rounded-full bg-zinc-100">
-                <button
-                  type="button"
-                  onClick={() => setMonth((m) => shiftMonth(m, -1))}
-                  className="w-8 h-8 rounded-full bg-white flex items-center justify-center text-zinc-700 cursor-pointer"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <span className="px-3 text-xs font-bold text-zinc-900 min-w-[130px] text-center">
-                  {formatMonthLabel(month)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setMonth((m) => shiftMonth(m, 1))}
-                  className="w-8 h-8 rounded-full bg-white flex items-center justify-center text-zinc-700 cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              <span
-                className={`px-3 py-1 rounded-full text-xs font-bold ${
-                  savedOverview?.approved
-                    ? "bg-emerald-50 border border-emerald-200 text-emerald-700"
-                    : "bg-amber-50 border border-amber-200 text-amber-800"
-                }`}
-              >
-                {savedOverview?.approved ? "Approved & Published" : "Draft / Pending"}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                  Target Days This Month
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={31}
-                  value={targetDays}
-                  onChange={(e) => setTargetDays(Math.max(1, Math.min(31, Number(e.target.value) || 1)))}
-                  className="w-full px-4 py-2 rounded-2xl bg-zinc-100 text-sm text-zinc-950 font-semibold"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                  Approved By
-                </label>
-                <input
-                  type="text"
-                  value={approvedBy}
-                  onChange={(e) => setApprovedBy(e.target.value)}
-                  className="w-full px-4 py-2 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                Monthly Summary Note
-              </label>
-              <textarea
-                rows={2}
-                value={monthNotes}
-                onChange={(e) => setMonthNotes(e.target.value)}
-                placeholder="Overall squad drill review for this month..."
-                className="w-full px-4 py-2 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
-              />
-            </div>
-
-            <div className="divide-y divide-zinc-100 border border-zinc-200/80 rounded-2xl overflow-hidden">
-              {liveOverview.players.map((p) => {
-                const did = Boolean(didMap[p.player_id]);
-                return (
-                  <div key={p.player_id} className="p-4 space-y-2.5 bg-white">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-zinc-950 truncate">
-                          {p.ign}{" "}
-                          <span className="text-xs font-normal text-zinc-500">
-                            ({p.role})
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-zinc-500 tabular-nums mt-0.5">
-                          {p.days_uploaded}d · {p.total_images} imgs · {p.exif_matched_images} EXIF ok ·{" "}
-                          {p.exif_mismatch_images} mismatch · {p.duplicate_images} dup
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-1 p-1 rounded-full bg-zinc-100 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDidMap((prev) => ({ ...prev, [p.player_id]: true }))
-                          }
-                          className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer transition ${
-                            did
-                              ? "bg-emerald-600 text-white"
-                              : "text-zinc-500 hover:text-zinc-900"
-                          }`}
-                        >
-                          <CheckCircle2 className="w-3 h-3" />
-                          Did
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDidMap((prev) => ({ ...prev, [p.player_id]: false }))
-                          }
-                          className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer transition ${
-                            !did
-                              ? "bg-red-600 text-white"
-                              : "text-zinc-500 hover:text-zinc-900"
-                          }`}
-                        >
-                          <XCircle className="w-3 h-3" />
-                          No
-                        </button>
-                      </div>
-                    </div>
-
-                    <input
-                      type="text"
-                      value={noteMap[p.player_id] || ""}
-                      onChange={(e) =>
-                        setNoteMap((prev) => ({
-                          ...prev,
-                          [p.player_id]: e.target.value,
-                        }))
-                      }
-                      placeholder={`Optional note for ${p.ign}...`}
-                      className="w-full px-3 py-1.5 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-900"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={savingApproval}
-                onClick={() => void handleSaveOverview(true)}
-                className="flex-1 min-w-[200px] py-3 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
-              >
-                {savingApproval ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4" />
-                )}
-                Approve &amp; Save Monthly JSON
-              </button>
-              <button
-                type="button"
-                disabled={savingApproval}
-                onClick={() => void handleSaveOverview(false)}
-                className="px-4 py-3 rounded-full bg-zinc-100 hover:bg-zinc-200 disabled:opacity-50 text-zinc-800 text-xs font-bold cursor-pointer transition"
-              >
-                Save Draft
-              </button>
-            </div>
-          </div>
-
-          {/* Saved JSON preview */}
-          <div className="bg-white border border-zinc-200/80 rounded-[28px] overflow-hidden">
-            <div className="px-5 py-3.5 flex items-center justify-between gap-2 border-b border-zinc-100">
-              <span className="text-xs font-bold text-zinc-950">
-                Saved JSON Snapshot ({month})
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(jsonPreview);
-                    setCopiedJson(true);
-                    setTimeout(() => setCopiedJson(false), 1600);
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-zinc-100 text-[11px] font-semibold cursor-pointer"
-                >
-                  {copiedJson ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  {copiedJson ? "Copied" : "Copy"}
-                </button>
-                <a
-                  href={`/api/overviews?month=${encodeURIComponent(month)}&download=1`}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-zinc-950 text-white text-[11px] font-semibold"
-                >
-                  <Download className="w-3 h-3" />
-                  Download
-                </a>
-              </div>
-            </div>
-            <pre className="p-4 bg-zinc-950 text-zinc-100 text-[11px] font-mono overflow-x-auto max-h-72">
-              {jsonPreview}
-            </pre>
-          </div>
         </div>
       )}
 
       {/* Tab 2: Scheduled Tasks */}
       {tab === "tasks" && (
-        <div className="space-y-3.5">
-          <div className="bg-white border border-zinc-200/80 rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-2.5">
-            <div>
-              <h2 className="text-sm font-bold text-zinc-950">Drill Tasks</h2>
-              <p className="text-[11px] text-zinc-500 mt-0.5">
-                Assign daily or weekday-specific tasks with a max image limit per task.
-              </p>
-            </div>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-xs font-medium text-zinc-500">
+              Tasks ({tasks.length})
+            </h2>
             <button
               type="button"
               onClick={openNewTask}
               disabled={!tasksTableReady}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-[11px] font-semibold cursor-pointer active:scale-95 transition"
             >
-              <Plus className="w-3.5 h-3.5" />
-              New Task
+              <Plus className="w-3 h-3" />
+              New
             </button>
           </div>
 
           {!tasksTableReady ? (
-            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-6 text-center text-xs text-zinc-600">
-              Run updated <code className="font-mono">drills/supabase/schema.sql</code> in Supabase SQL Editor to create the <code className="font-mono">drill_tasks</code> table.
+            <div className="rounded-2xl bg-white p-5 text-center text-xs text-zinc-500 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              Re-run <code className="font-mono">supabase/schema.sql</code> to enable <code className="font-mono">drill_tasks</code>.
             </div>
           ) : tasks.length === 0 ? (
-            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-8 text-center text-xs text-zinc-500">
-              No tasks created yet. Click <strong>New Task</strong> to assign drills to your players.
+            <div className="rounded-2xl bg-white p-7 text-center text-xs text-zinc-400 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              No tasks yet. Tap <strong>New</strong> to add one.
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {tasks.map((t) => {
                 const assignedIds = Array.isArray(t.assigned_player_ids)
                   ? t.assigned_player_ids
@@ -999,45 +747,47 @@ export default function AdminClient({
                 return (
                   <div
                     key={t.id}
-                    className={`bg-white border border-zinc-200/80 rounded-[22px] p-4 space-y-2.5 ${
-                      t.is_active ? "" : "opacity-60"
+                    className={`rounded-2xl bg-white p-3.5 space-y-2 shadow-[0_1px_2px_rgba(9,9,11,0.035)] ${
+                      t.is_active ? "" : "opacity-55"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-zinc-950 truncate">
+                        <p className="text-xs font-semibold text-zinc-950 truncate">
                           {t.title}
                         </p>
                         {t.description && (
-                          <p className="text-xs text-zinc-500 mt-0.5">{t.description}</p>
+                          <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                            {t.description}
+                          </p>
                         )}
                       </div>
-                      <span className="px-2.5 py-0.5 rounded-full bg-zinc-100 text-[11px] font-bold text-zinc-800 shrink-0 tabular-nums">
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-100 text-[10px] font-semibold text-zinc-700 shrink-0 tabular-nums">
                         max {t.max_images}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-600">
-                      <span className="px-2 py-0.5 rounded-full bg-zinc-50 border border-zinc-200 font-medium">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 font-medium">
                         {formatScheduleLabel(t.schedule_type, t.days_of_week)}
                       </span>
-                      <span className="px-2 py-0.5 rounded-full bg-zinc-50 border border-zinc-200 truncate max-w-full">
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-500 truncate max-w-full">
                         {assignedLabel}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 pt-1 border-t border-zinc-100">
+                    <div className="flex items-center gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => openEditTask(t)}
-                        className="px-3 py-1 rounded-full bg-zinc-950 text-white text-[11px] font-semibold cursor-pointer"
+                        className="px-3 py-1 rounded-full bg-zinc-950 text-white text-[10px] font-semibold cursor-pointer active:scale-95 transition"
                       >
                         Edit
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleToggleTaskActive(t)}
-                        className="px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold cursor-pointer"
+                        className="px-3 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-zinc-600 text-[10px] font-semibold cursor-pointer transition"
                       >
                         {t.is_active ? "Pause" : "Activate"}
                       </button>
@@ -1045,7 +795,7 @@ export default function AdminClient({
                         type="button"
                         disabled={deletingTaskId === t.id}
                         onClick={() => void handleDeleteTask(t.id)}
-                        className="ml-auto p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
+                        className="ml-auto p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer transition"
                         aria-label="Delete task"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1059,14 +809,14 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Tab 3: Team Transactions / Money */}
+      {/* Tab 3: Team Transactions / Money — matching Home cards */}
       {tab === "money" && (
-        <div className="space-y-3.5">
+        <div className="space-y-3">
           <div className="grid grid-cols-3 gap-2">
-            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
-              <p className="text-[10px] font-medium text-zinc-400">Total</p>
+            <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+              <p className="text-[10px] font-medium text-zinc-400 truncate">Total</p>
               <p
-                className={`text-sm font-bold tabular-nums mt-0.5 truncate ${
+                className={`text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate ${
                   financeTotals.total > 0
                     ? "text-emerald-700"
                     : financeTotals.total < 0
@@ -1077,10 +827,19 @@ export default function AdminClient({
                 {formatInr(financeTotals.total)}
               </p>
             </div>
-            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
-              <p className="text-[10px] font-medium text-zinc-400">Scrims</p>
+            <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[10px] font-medium text-zinc-400 truncate">Scrims</p>
+                <button
+                  type="button"
+                  onClick={() => setShowScrimsReport(true)}
+                  className="text-[9px] font-medium text-zinc-400 hover:text-zinc-900 underline underline-offset-2 cursor-pointer leading-none shrink-0"
+                >
+                  Report
+                </button>
+              </div>
               <p
-                className={`text-sm font-bold tabular-nums mt-0.5 truncate ${
+                className={`text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate ${
                   financeTotals.scrims > 0
                     ? "text-emerald-700"
                     : financeTotals.scrims < 0
@@ -1091,69 +850,66 @@ export default function AdminClient({
                 {formatInr(financeTotals.scrims)}
               </p>
             </div>
-            <div className="bg-white border border-zinc-200/80 rounded-2xl p-3">
-              <p className="text-[10px] font-medium text-zinc-400">Distributed</p>
-              <p className="text-sm font-bold tabular-nums mt-0.5 truncate text-zinc-950">
+            <div className="rounded-2xl bg-white px-2.5 py-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+              <p className="text-[10px] font-medium text-zinc-400 truncate">
+                Distributed
+              </p>
+              <p className="text-sm font-semibold tabular-nums tracking-tight mt-0.5 truncate text-zinc-950">
                 {formatInr(financeTotals.distributed)}
               </p>
             </div>
           </div>
 
-          <div className="bg-white border border-zinc-200/80 rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-2.5">
-            <div>
-              <h2 className="text-sm font-bold text-zinc-950">Transactions</h2>
-              <p className="text-[11px] text-zinc-500 mt-0.5">
-                Log profit or expense under Scrims or Distributed to Players.
-              </p>
-            </div>
+          <div className="flex items-center justify-between px-0.5">
+            <h2 className="text-xs font-medium text-zinc-500">
+              Transactions ({transactions.length})
+            </h2>
             <button
               type="button"
               onClick={openNewTxn}
               disabled={!transactionsTableReady}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-[11px] font-semibold cursor-pointer active:scale-95 transition"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Add Transaction
+              <Plus className="w-3 h-3" />
+              Add
             </button>
           </div>
 
           {!transactionsTableReady ? (
-            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-6 text-center text-xs text-zinc-600">
-              Run updated <code className="font-mono">drills/supabase/schema.sql</code> in Supabase SQL Editor to create the <code className="font-mono">team_transactions</code> table.
+            <div className="rounded-2xl bg-white p-5 text-center text-xs text-zinc-500 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              Re-run <code className="font-mono">supabase/schema.sql</code> to enable <code className="font-mono">team_transactions</code>.
             </div>
           ) : transactions.length === 0 ? (
-            <div className="bg-white border border-zinc-200/80 rounded-[24px] p-8 text-center text-xs text-zinc-500">
-              No transactions yet. Click <strong>Add Transaction</strong> to log scrims or player payouts.
+            <div className="rounded-2xl bg-white p-7 text-center text-xs text-zinc-400 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              No transactions yet. Tap <strong>Add</strong> to log scrims or payouts.
             </div>
           ) : (
-            <div className="bg-white border border-zinc-200/80 rounded-[22px] divide-y divide-zinc-100 overflow-hidden">
+            <div className="rounded-2xl bg-white divide-y divide-zinc-100 overflow-hidden shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
               {transactions.map((t) => {
                 const isProfit = t.txn_type === "profit";
                 return (
                   <div
                     key={t.id}
-                    className="p-3.5 flex items-center justify-between gap-3"
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2.5"
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-zinc-950 truncate">
+                      <p className="text-xs font-semibold text-zinc-950 truncate leading-tight">
                         {t.title}
                       </p>
-                      <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                      <p className="text-[10px] text-zinc-400 truncate mt-0.5">
                         {formatShortDate(t.txn_date)} ·{" "}
-                        {t.category === "scrims"
-                          ? "Scrims"
-                          : "Distributed to Players"}
+                        {t.category === "scrims" ? "Scrims" : "Distributed"}
                         {t.player?.ign ? ` · ${t.player.ign}` : ""}
                       </p>
                       {t.notes && (
-                        <p className="text-[10px] text-zinc-400 truncate mt-0.5">
+                        <p className="text-[10px] text-zinc-400/80 truncate mt-0.5">
                           {t.notes}
                         </p>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span
-                        className={`text-xs font-bold tabular-nums ${
+                        className={`text-xs font-semibold tabular-nums ${
                           isProfit ? "text-emerald-700" : "text-red-600"
                         }`}
                       >
@@ -1162,7 +918,7 @@ export default function AdminClient({
                       <button
                         type="button"
                         onClick={() => openEditTxn(t)}
-                        className="px-2.5 py-1 rounded-full bg-zinc-100 hover:bg-zinc-200 text-[10px] font-semibold text-zinc-700 cursor-pointer"
+                        className="px-2 py-0.5 rounded-full bg-zinc-100 hover:bg-zinc-200 text-[10px] font-semibold text-zinc-600 cursor-pointer"
                       >
                         Edit
                       </button>
@@ -1170,10 +926,10 @@ export default function AdminClient({
                         type="button"
                         disabled={deletingTxnId === t.id}
                         onClick={() => void handleDeleteTxn(t.id)}
-                        className="p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
+                        className="p-1 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
                         aria-label="Delete transaction"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
@@ -1184,83 +940,104 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Tab 4: Roster & PINs (Private Data Visible to Coach) */}
+      {/* Tab 4: Roster & PINs */}
       {tab === "roster" && (
-        <div className="space-y-4">
-          <div className="space-y-3">
-            {players.map((p) => (
-              <div
-                key={p.id}
-                className="bg-white border border-zinc-200/80 rounded-[24px] p-4 space-y-2 shadow-[0_1px_2px_rgba(9,9,11,0.025)]"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-zinc-950 truncate">
-                      #{p.slot_number} {p.ign}{" "}
-                      <span className="text-xs font-normal text-zinc-500">
-                        · {p.role}
-                      </span>
-                    </p>
-                    <p className="text-xs text-zinc-600 mt-0.5">
-                      {p.name}
-                      {p.uid ? ` · UID ${p.uid}` : ""}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingPlayer({ ...p });
-                      setEditPin("");
-                    }}
-                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-zinc-950 text-white text-xs font-semibold cursor-pointer shrink-0"
-                  >
-                    <KeyRound className="w-3 h-3" />
-                    Edit / PIN
-                  </button>
-                </div>
+        <div className="space-y-3">
+          <div className="space-y-2">
+            {players.map((p) => {
+              const safeAvatar =
+                p.avatar_url && /^https?:\/\//i.test(p.avatar_url.trim())
+                  ? p.avatar_url.trim()
+                  : null;
+              const initial = (p.ign || p.name || "P").trim()[0]?.toUpperCase() || "P";
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-2 border-t border-zinc-100 text-[11px] text-zinc-600">
-                  <p className="truncate">Phone: {p.phone || "—"}</p>
-                  <p className="truncate">Email: {p.email || "—"}</p>
-                  <p className="truncate">Address: {p.address || "—"}</p>
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-2xl bg-white p-3 space-y-2 shadow-[0_1px_2px_rgba(9,9,11,0.035)]"
+                >
+                  <div className="flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {safeAvatar ? (
+                        <img
+                          src={safeAvatar}
+                          alt={p.ign}
+                          className="w-9 h-9 rounded-full object-cover object-top bg-zinc-100 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-full bg-zinc-950 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                          {initial}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-zinc-950 truncate leading-tight">
+                          {p.ign}{" "}
+                          <span className="text-[10px] font-normal text-zinc-400">
+                            · {p.role}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                          {p.name}
+                          {p.uid ? ` · ${p.uid}` : ""}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPlayer({ ...p });
+                        setEditPin("");
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-950 text-white text-[10px] font-semibold cursor-pointer active:scale-95 transition shrink-0"
+                    >
+                      <KeyRound className="w-2.5 h-2.5" />
+                      Edit
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl bg-zinc-50 px-2.5 py-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-zinc-500">
+                    <p className="truncate">Ph: {p.phone || "—"}</p>
+                    <p className="truncate">Email: {p.email || "—"}</p>
+                    <p className="col-span-2 truncate">Addr: {p.address || "—"}</p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {settings && (
             <form
               onSubmit={handleSaveSettings}
-              className="bg-white border border-zinc-200/80 rounded-[28px] p-5 space-y-3.5"
+              className="rounded-2xl bg-white p-3.5 space-y-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]"
             >
-              <h2 className="text-sm font-bold text-zinc-950 flex items-center gap-2">
-                <Settings className="w-4 h-4" />
+              <h2 className="text-xs font-semibold text-zinc-950 flex items-center gap-1.5">
+                <Settings className="w-3.5 h-3.5 text-zinc-500" />
                 Team Settings
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-2">
                 <input
                   value={settings.team_name}
                   onChange={(e) => setSettings({ ...settings, team_name: e.target.value })}
                   placeholder="Team Name"
-                  className="px-4 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                  className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
                 <input
                   value={settings.game_title}
                   onChange={(e) => setSettings({ ...settings, game_title: e.target.value })}
                   placeholder="Game"
-                  className="px-4 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                  className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
               </div>
               <input
                 value={settings.tagline}
                 onChange={(e) => setSettings({ ...settings, tagline: e.target.value })}
                 placeholder="Tagline"
-                className="w-full px-4 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-zinc-500">
-                    Daily Limit (1–5)
+                  <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Daily Limit
                   </label>
                   <input
                     type="number"
@@ -1270,15 +1047,18 @@ export default function AdminClient({
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        daily_image_limit: Math.max(1, Math.min(5, Number(e.target.value) || 5)),
+                        daily_image_limit: Math.max(
+                          1,
+                          Math.min(5, Number(e.target.value) || 5),
+                        ),
                       })
                     }
-                    className="w-full px-4 py-2 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                    className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-950 tabular-nums focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-zinc-500">
-                    Monthly Target Days
+                  <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Target Days
                   </label>
                   <input
                     type="number"
@@ -1288,39 +1068,62 @@ export default function AdminClient({
                     onChange={(e) =>
                       setSettings({
                         ...settings,
-                        monthly_target_days: Math.max(1, Math.min(31, Number(e.target.value) || 25)),
+                        monthly_target_days: Math.max(
+                          1,
+                          Math.min(31, Number(e.target.value) || 25),
+                        ),
                       })
                     }
-                    className="w-full px-4 py-2 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                    className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-950 tabular-nums focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                   />
                 </div>
               </div>
               <button
                 type="submit"
                 disabled={savingSettings}
-                className="w-full py-3 rounded-full bg-zinc-950 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full h-9 rounded-full bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
               >
-                {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                Save Team Settings
+                {savingSettings ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                Save Settings
               </button>
             </form>
           )}
         </div>
       )}
 
-      {/* Tab 3: Uploads Audit & 24h+Approval Retention */}
+      {/* Tab 1: Image Audit & Task Approval */}
       {tab === "audit" && (
-        <div className="space-y-3.5">
-          <div className="bg-white border border-zinc-200/80 rounded-[24px] p-4 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="text-xs text-zinc-600">
-              <p className="font-bold text-zinc-950">
-                Auto-Delete Rule: Approved AND ≥ 24 Hours Old
-              </p>
-              <p className="text-[11px] text-zinc-500 mt-0.5">
-                Stats are archived to <code className="font-mono">drill_daily_archive</code> before files are purged.
-              </p>
+        <div className="space-y-2.5">
+          <div className="rounded-2xl bg-white p-3 space-y-2.5 shadow-[0_1px_2px_rgba(9,9,11,0.035)]">
+            <div className="relative flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => setMonth((m) => shiftMonth(m, -1))}
+                aria-label="Previous month"
+                className="absolute left-0 h-7 w-7 inline-flex items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950 transition cursor-pointer"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <span className="text-xs font-semibold tracking-tight text-zinc-950">
+                {formatMonthLabel(month)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMonth((m) => shiftMonth(m, 1))}
+                aria-label="Next month"
+                className="absolute right-0 h-7 w-7 inline-flex items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-950 transition cursor-pointer"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[10px] text-zinc-400 text-center">
+              Approving an image approves that task for the day · auto-deletes ≥24h after approval
+            </p>
+            <div className="flex items-center gap-2">
               {uploads.some((u) => !u.is_approved) && (
                 <button
                   type="button"
@@ -1328,9 +1131,9 @@ export default function AdminClient({
                   onClick={() =>
                     void handleApproveUploads({ monthKey: month, approved: true })
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                  className="flex-1 h-8 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <CheckCircle2 className="w-3 h-3" />
                   Approve All ({uploads.filter((u) => !u.is_approved).length})
                 </button>
               )}
@@ -1338,78 +1141,81 @@ export default function AdminClient({
                 type="button"
                 disabled={runningCleanup}
                 onClick={() => void handleRunCleanup()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                className="flex-1 h-8 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
               >
                 {runningCleanup ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3 h-3 animate-spin" />
                 ) : (
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3 h-3" />
                 )}
-                Run 24h Cleanup
+                Cleanup
               </button>
             </div>
           </div>
 
           {uploads.length === 0 ? (
-            <div className="bg-white border border-zinc-200/80 rounded-[28px] p-10 text-center text-xs text-zinc-500">
-              No active drill images for {formatMonthLabel(month)} (purged images keep their stats in the overview).
+            <div className="rounded-2xl bg-white p-7 text-center text-xs text-zinc-400 shadow-[0_1px_2px_rgba(9,9,11,0.03)]">
+              No active images for {formatMonthLabel(month)}.
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               {uploads.map((u) => {
                 const isDup = (hashCounts.get(u.sha256_hash) || 0) > 1;
                 const refNow = nowMs || Date.parse(u.created_at);
-                const ageHrs = Math.max(0, (refNow - Date.parse(u.created_at)) / (60 * 60 * 1000));
+                const ageHrs = Math.max(
+                  0,
+                  (refNow - Date.parse(u.created_at)) / (60 * 60 * 1000),
+                );
                 const readyToDelete = u.is_approved && ageHrs >= 24;
                 const waitHrs = Math.max(0, Math.ceil(24 - ageHrs));
 
                 return (
                   <div
                     key={u.id}
-                    className="bg-white border border-zinc-200/80 rounded-[22px] overflow-hidden shadow-[0_1px_2px_rgba(9,9,11,0.025)] flex flex-col"
+                    className="rounded-2xl bg-white overflow-hidden shadow-[0_1px_2px_rgba(9,9,11,0.035)] flex flex-col"
                   >
                     <button
                       type="button"
                       onClick={() => setSelectedUpload(u)}
                       className="w-full text-left cursor-pointer"
                     >
-                      <div className="aspect-square bg-zinc-100 relative overflow-hidden">
+                      <div className="aspect-square bg-zinc-200 relative overflow-hidden">
                         <img
                           src={u.public_url}
                           alt={u.player?.ign || "Drill"}
                           className="w-full h-full object-cover"
                         />
-                        <div className="absolute top-2 left-2 flex flex-col gap-1 items-start">
+                        <div className="absolute top-1.5 left-1.5 flex flex-col gap-1 items-start">
                           <ExifMatchBadge status={u.date_match_status} compact />
                           {readyToDelete ? (
-                            <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-bold">
-                              Ready to purge
+                            <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-semibold">
+                              Purge ready
                             </span>
                           ) : u.is_approved ? (
-                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-bold">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[9px] font-semibold">
                               <Clock className="w-2.5 h-2.5" />
-                              Approved · {waitHrs}h left
+                              {waitHrs}h left
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-zinc-950/75 text-white text-[9px] font-semibold">
-                              Pending ({Math.floor(ageHrs)}h old)
+                            <span className="px-1.5 py-0.5 rounded-full bg-black/65 text-white text-[9px] font-medium">
+                              {Math.floor(ageHrs)}h old
                             </span>
                           )}
                           {isDup && (
-                            <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[9px] font-semibold">
                               Dup
                             </span>
                           )}
                         </div>
                       </div>
                     </button>
-                    <div className="p-2.5 space-y-2 mt-auto">
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="p-2 space-y-1.5 mt-auto">
+                      <div className="flex items-center justify-between gap-1.5">
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-zinc-950 truncate">
+                          <p className="text-[11px] font-semibold text-zinc-950 truncate leading-tight">
                             {u.player?.ign || "Player"}
                           </p>
-                          <p className="text-[10px] text-zinc-500 truncate">
+                          <p className="text-[10px] text-zinc-400 truncate">
                             {formatShortDate(u.drill_date)}
                           </p>
                         </div>
@@ -1417,10 +1223,10 @@ export default function AdminClient({
                           type="button"
                           disabled={deletingId === u.id}
                           onClick={() => void handleDeleteUpload(u.id)}
-                          className="p-1.5 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer"
+                          className="p-1 rounded-full hover:bg-red-50 text-zinc-400 hover:text-red-600 cursor-pointer shrink-0"
                           aria-label="Delete"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                       <button
@@ -1432,13 +1238,13 @@ export default function AdminClient({
                             approved: !u.is_approved,
                           })
                         }
-                        className={`w-full py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition ${
+                        className={`w-full h-7 rounded-full text-[10px] font-semibold cursor-pointer transition ${
                           u.is_approved
-                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                            ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                             : "bg-zinc-950 text-white hover:bg-zinc-800"
                         }`}
                       >
-                        {u.is_approved ? "Approved ✓" : "Approve Image"}
+                        {u.is_approved ? "Approved ✓" : "Approve"}
                       </button>
                     </div>
                   </div>
@@ -1449,97 +1255,88 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Create / Edit Transaction Modal */}
+      {/* Create / Edit Transaction Bottom Sheet */}
       {editingTxn && (
-        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-end justify-center">
           <div
-            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-xs"
+            className="fixed inset-0 bg-zinc-950/50 backdrop-blur-xs"
             onClick={() => setEditingTxn(null)}
           />
           <form
             onSubmit={handleSaveTxn}
-            className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] md:rounded-[28px] p-6 space-y-4 shadow-2xl pb-safe"
+            className="relative z-10 w-full max-w-md max-h-[88dvh] overflow-y-auto bg-white rounded-t-[24px] px-4 pb-5 pt-2.5 space-y-3 shadow-2xl pb-safe"
           >
+            <div className="flex justify-center">
+              <span className="w-9 h-1 rounded-full bg-zinc-200" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-zinc-950">
+              <h3 className="text-sm font-semibold text-zinc-950">
                 {editingTxn.id ? "Edit Transaction" : "Add Transaction"}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingTxn(null)}
-                className="p-2 rounded-full bg-zinc-100 cursor-pointer"
+                className="w-8 h-8 rounded-full bg-zinc-100 hover:bg-zinc-200 flex items-center justify-center text-zinc-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Type: Profit / Expense */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
-                Type
-              </label>
-              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setEditingTxn({ ...editingTxn, txn_type: "profit" })}
-                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
-                    editingTxn.txn_type === "profit"
-                      ? "bg-emerald-600 text-white"
-                      : "text-zinc-600"
-                  }`}
-                >
-                  Profit (+)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingTxn({ ...editingTxn, txn_type: "expense" })}
-                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
-                    editingTxn.txn_type === "expense"
-                      ? "bg-red-600 text-white"
-                      : "text-zinc-600"
-                  }`}
-                >
-                  Expense (−)
-                </button>
-              </div>
+            <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setEditingTxn({ ...editingTxn, txn_type: "profit" })}
+                className={`h-8 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                  editingTxn.txn_type === "profit"
+                    ? "bg-emerald-600 text-white"
+                    : "text-zinc-500"
+                }`}
+              >
+                Profit (+)
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingTxn({ ...editingTxn, txn_type: "expense" })}
+                className={`h-8 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                  editingTxn.txn_type === "expense"
+                    ? "bg-red-600 text-white"
+                    : "text-zinc-500"
+                }`}
+              >
+                Expense (−)
+              </button>
             </div>
 
-            {/* Category */}
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
-                Category
-              </label>
-              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setEditingTxn({ ...editingTxn, category: "scrims" })}
-                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
-                    editingTxn.category === "scrims"
-                      ? "bg-white text-zinc-950 shadow-xs"
-                      : "text-zinc-500"
-                  }`}
-                >
-                  Scrims
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditingTxn({ ...editingTxn, category: "distributed" })
-                  }
-                  className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
-                    editingTxn.category === "distributed"
-                      ? "bg-white text-zinc-950 shadow-xs"
-                      : "text-zinc-500"
-                  }`}
-                >
-                  Distributed to Players
-                </button>
-              </div>
+            <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-0.5">
+              <button
+                type="button"
+                onClick={() => setEditingTxn({ ...editingTxn, category: "scrims" })}
+                className={`h-8 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                  editingTxn.category === "scrims"
+                    ? "bg-white text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+                    : "text-zinc-500"
+                }`}
+              >
+                Scrims
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingTxn({ ...editingTxn, category: "distributed" })
+                }
+                className={`h-8 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                  editingTxn.category === "distributed"
+                    ? "bg-white text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
+                    : "text-zinc-500"
+                }`}
+              >
+                Distributed
+              </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                   Amount (₹)
                 </label>
                 <input
@@ -1553,11 +1350,11 @@ export default function AdminClient({
                     setEditingTxn({ ...editingTxn, amount: e.target.value })
                   }
                   placeholder="500"
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950 tabular-nums"
+                  className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-950 tabular-nums focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                   Date
                 </label>
                 <input
@@ -1566,13 +1363,13 @@ export default function AdminClient({
                   onChange={(e) =>
                     setEditingTxn({ ...editingTxn, txn_date: e.target.value })
                   }
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                  className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Title
               </label>
               <input
@@ -1583,16 +1380,16 @@ export default function AdminClient({
                 }
                 placeholder={
                   editingTxn.category === "scrims"
-                    ? "e.g. Evening T3 Scrims Win"
-                    : "e.g. Weekly Prize Split"
+                    ? "Evening T3 Scrims Win"
+                    : "Weekly Prize Split"
                 }
                 maxLength={80}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Player (Optional)
               </label>
               <select
@@ -1600,7 +1397,7 @@ export default function AdminClient({
                 onChange={(e) =>
                   setEditingTxn({ ...editingTxn, player_id: e.target.value })
                 }
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               >
                 <option value="">— Team / All —</option>
                 {players.map((p) => (
@@ -1612,7 +1409,7 @@ export default function AdminClient({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Notes (Optional)
               </label>
               <textarea
@@ -1621,21 +1418,21 @@ export default function AdminClient({
                 onChange={(e) =>
                   setEditingTxn({ ...editingTxn, notes: e.target.value })
                 }
-                placeholder="UPI ref, organizer name, split note..."
+                placeholder="UPI ref, organizer…"
                 maxLength={240}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
 
             <button
               type="submit"
               disabled={savingTxn}
-              className="w-full py-3 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full h-10 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
             >
               {savingTxn ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Save className="w-4 h-4" />
+                <Save className="w-3.5 h-3.5" />
               )}
               {editingTxn.id ? "Save Changes" : "Add Transaction"}
             </button>
@@ -1643,46 +1440,49 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Create / Edit Task Modal */}
+      {/* Create / Edit Task Bottom Sheet */}
       {editingTask && (
-        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-end justify-center">
           <div
-            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-xs"
+            className="fixed inset-0 bg-zinc-950/50 backdrop-blur-xs"
             onClick={() => setEditingTask(null)}
           />
           <form
             onSubmit={handleSaveTask}
-            className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] md:rounded-[28px] p-6 space-y-4 shadow-2xl pb-safe"
+            className="relative z-10 w-full max-w-md max-h-[88dvh] overflow-y-auto bg-white rounded-t-[24px] px-4 pb-5 pt-2.5 space-y-3 shadow-2xl pb-safe"
           >
+            <div className="flex justify-center">
+              <span className="w-9 h-1 rounded-full bg-zinc-200" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-zinc-950">
-                {editingTask.id ? "Edit Task" : "New Drill Task"}
+              <h3 className="text-sm font-semibold text-zinc-950">
+                {editingTask.id ? "Edit Task" : "New Task"}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingTask(null)}
-                className="p-2 rounded-full bg-zinc-100 cursor-pointer"
+                className="w-8 h-8 rounded-full bg-zinc-100 hover:bg-zinc-200 flex items-center justify-center text-zinc-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
-                Task Title
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                Title
               </label>
               <input
                 required
                 value={editingTask.title}
                 onChange={(e) => setEditingTask({ ...editingTask, title: e.target.value })}
-                placeholder="e.g. Training Ground Headshots"
+                placeholder="Training Ground Headshots"
                 maxLength={80}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Description (Optional)
               </label>
               <textarea
@@ -1691,15 +1491,15 @@ export default function AdminClient({
                 onChange={(e) =>
                   setEditingTask({ ...editingTask, description: e.target.value })
                 }
-                placeholder="Short instructions for the player..."
+                placeholder="Short instructions…"
                 maxLength={240}
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                   Max Images (1–10)
                 </label>
                 <input
@@ -1713,11 +1513,11 @@ export default function AdminClient({
                       max_images: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
                     })
                   }
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                  className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-950 tabular-nums focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
               </div>
               <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase text-zinc-500">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                   Sort Order
                 </label>
                 <input
@@ -1731,17 +1531,16 @@ export default function AdminClient({
                       sort_order: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-semibold text-zinc-950"
+                  className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-semibold text-zinc-950 tabular-nums focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
                 />
               </div>
             </div>
 
-            {/* Schedule selector */}
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Schedule
               </label>
-              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-1">
+              <div className="grid grid-cols-2 p-1 rounded-full bg-zinc-100 gap-0.5">
                 {(["daily", "days"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -1749,9 +1548,9 @@ export default function AdminClient({
                     onClick={() =>
                       setEditingTask({ ...editingTask, schedule_type: mode })
                     }
-                    className={`py-2 rounded-full text-xs font-bold cursor-pointer transition ${
+                    className={`h-8 rounded-full text-[11px] font-semibold cursor-pointer transition ${
                       editingTask.schedule_type === mode
-                        ? "bg-white text-zinc-950 shadow-xs"
+                        ? "bg-white text-zinc-950 shadow-[0_1px_2px_rgba(9,9,11,0.05)]"
                         : "text-zinc-500"
                     }`}
                   >
@@ -1761,7 +1560,7 @@ export default function AdminClient({
               </div>
 
               {editingTask.schedule_type === "days" && (
-                <div className="grid grid-cols-7 gap-1 pt-1">
+                <div className="grid grid-cols-7 gap-1 pt-0.5">
                   {WEEKDAY_SHORT.map((label, dayIdx) => {
                     const active = editingTask.days_of_week.includes(dayIdx);
                     return (
@@ -1774,10 +1573,10 @@ export default function AdminClient({
                             : [...editingTask.days_of_week, dayIdx].sort((a, b) => a - b);
                           setEditingTask({ ...editingTask, days_of_week: nextDays });
                         }}
-                        className={`py-2 rounded-xl text-[11px] font-bold cursor-pointer transition ${
+                        className={`h-8 rounded-lg text-[10px] font-semibold cursor-pointer transition ${
                           active
                             ? "bg-zinc-950 text-white"
-                            : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
+                            : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
                         }`}
                       >
                         {label.slice(0, 2)}
@@ -1788,9 +1587,8 @@ export default function AdminClient({
               )}
             </div>
 
-            {/* Player assignment selector */}
-            <div className="space-y-2">
-              <label className="text-[10px] font-bold uppercase text-zinc-500">
+            <div className="space-y-1.5">
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
                 Assign To
               </label>
               <div className="flex flex-wrap gap-1.5">
@@ -1799,10 +1597,10 @@ export default function AdminClient({
                   onClick={() =>
                     setEditingTask({ ...editingTask, assigned_player_ids: [] })
                   }
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold cursor-pointer transition ${
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition ${
                     editingTask.assigned_player_ids.length === 0
                       ? "bg-zinc-950 text-white"
-                      : "bg-zinc-100 text-zinc-600"
+                      : "bg-zinc-100 text-zinc-500"
                   }`}
                 >
                   All Players
@@ -1822,10 +1620,10 @@ export default function AdminClient({
                           assigned_player_ids: nextIds,
                         });
                       }}
-                      className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition ${
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition ${
                         selected
                           ? "bg-zinc-950 text-white"
-                          : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+                          : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"
                       }`}
                     >
                       {p.ign}
@@ -1842,12 +1640,12 @@ export default function AdminClient({
                 (editingTask.schedule_type === "days" &&
                   editingTask.days_of_week.length === 0)
               }
-              className="w-full py-3 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full h-10 rounded-full bg-zinc-950 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
             >
               {savingTask ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Save className="w-4 h-4" />
+                <Save className="w-3.5 h-3.5" />
               )}
               {editingTask.id ? "Save Changes" : "Create Task"}
             </button>
@@ -1855,114 +1653,133 @@ export default function AdminClient({
         </div>
       )}
 
-      {/* Edit Player Modal */}
+      {/* Edit Player Bottom Sheet */}
       {editingPlayer && (
-        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center">
+        <div className="fixed inset-0 z-50 flex items-end justify-center">
           <div
-            className="fixed inset-0 bg-zinc-950/40 backdrop-blur-xs"
+            className="fixed inset-0 bg-zinc-950/50 backdrop-blur-xs"
             onClick={() => setEditingPlayer(null)}
           />
           <form
             onSubmit={handleSavePlayer}
-            className="relative z-10 w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-white rounded-t-[28px] md:rounded-[28px] p-6 space-y-3.5 shadow-2xl pb-safe"
+            className="relative z-10 w-full max-w-md max-h-[88dvh] overflow-y-auto bg-white rounded-t-[24px] px-4 pb-5 pt-2.5 space-y-2.5 shadow-2xl pb-safe"
           >
+            <div className="flex justify-center">
+              <span className="w-9 h-1 rounded-full bg-zinc-200" />
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-black text-zinc-950">
+              <h3 className="text-sm font-semibold text-zinc-950">
                 Edit Slot #{editingPlayer.slot_number}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingPlayer(null)}
-                className="p-2 rounded-full bg-zinc-100 cursor-pointer"
+                className="w-8 h-8 rounded-full bg-zinc-100 hover:bg-zinc-200 flex items-center justify-center text-zinc-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2">
               <input
                 required
                 value={editingPlayer.ign}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, ign: e.target.value })}
                 placeholder="IGN"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
               <input
                 required
                 value={editingPlayer.name}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, name: e.target.value })}
                 placeholder="Full Name"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
               <input
                 required
                 value={editingPlayer.role}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, role: e.target.value })}
                 placeholder="Role"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
               <input
                 value={editingPlayer.uid || ""}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, uid: e.target.value })}
                 placeholder="Game UID"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-mono text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs font-mono text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
               <input
                 value={editingPlayer.phone || ""}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, phone: e.target.value })}
                 placeholder="Phone"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
               <input
                 value={editingPlayer.email || ""}
                 onChange={(e) => setEditingPlayer({ ...editingPlayer, email: e.target.value })}
                 placeholder="Email"
-                className="px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+                className="h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
             <input
               type="url"
               value={editingPlayer.avatar_url || ""}
-              onChange={(e) => setEditingPlayer({ ...editingPlayer, avatar_url: e.target.value })}
-              placeholder="Avatar URL (https://...)"
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              onChange={(e) =>
+                setEditingPlayer({ ...editingPlayer, avatar_url: e.target.value })
+              }
+              placeholder="Avatar URL (https://…)"
+              className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
             />
             <textarea
               rows={2}
               value={editingPlayer.address || ""}
-              onChange={(e) => setEditingPlayer({ ...editingPlayer, address: e.target.value })}
+              onChange={(e) =>
+                setEditingPlayer({ ...editingPlayer, address: e.target.value })
+              }
               placeholder="Address"
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
             />
             <textarea
               rows={2}
               value={editingPlayer.bio || ""}
               onChange={(e) => setEditingPlayer({ ...editingPlayer, bio: e.target.value })}
               placeholder="Public bio"
-              className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm text-zinc-950"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-100 text-xs text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
             />
             <div className="pt-2 border-t border-zinc-100 space-y-1">
-              <label className="text-[11px] font-bold uppercase text-zinc-500">
-                Reset Player PIN (optional, 4–12 digits)
+              <label className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                Reset PIN (Optional, 4–12 digits)
               </label>
               <input
                 type="password"
                 inputMode="numeric"
                 value={editPin}
                 onChange={(e) => setEditPin(e.target.value.replace(/\D/g, "").slice(0, 12))}
-                placeholder="Leave blank to keep existing PIN"
-                className="w-full px-3.5 py-2.5 rounded-2xl bg-zinc-100 text-sm font-mono text-zinc-950"
+                placeholder="Keep existing PIN"
+                className="w-full h-9 px-3 rounded-lg bg-zinc-100 text-xs font-mono text-zinc-950 focus:outline-none focus:bg-zinc-50 focus:ring-1 focus:ring-zinc-950"
               />
             </div>
             <button
               type="submit"
               disabled={savingPlayer}
-              className="w-full py-3 rounded-full bg-zinc-950 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+              className="w-full h-10 rounded-full bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
             >
-              {savingPlayer ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              {savingPlayer ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
               Save Player
             </button>
           </form>
         </div>
+      )}
+
+      {showScrimsReport && (
+        <ScrimsReportDrawer
+          days={scrimsReportDays}
+          total={financeTotals.scrims}
+          onClose={() => setShowScrimsReport(false)}
+        />
       )}
 
       {selectedUpload && (

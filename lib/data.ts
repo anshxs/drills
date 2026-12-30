@@ -16,6 +16,7 @@ import {
   type MonthlyPlayerSummary,
   type MonthlySummaryJson,
   type PublicPlayer,
+  type ScrimsReportDay,
   type TeamSettings,
   type TeamTransaction,
 } from "./types";
@@ -32,10 +33,47 @@ export interface PublicDashboardData {
   todayUploadsByPlayer: Record<string, number>;
   /** Per-day 5-slot drill attendance map (active + archived) for the calendar. */
   calendarDays: Record<string, CalendarDayEntry>;
-  /** Aggregate team finance totals only (individual transactions stay admin-only). */
+  /** Aggregate team finance totals only (distributed transactions stay admin-only). */
   financeTotals: FinanceTotals;
+  /** Daywise grouped scrims transactions (title + type + amount + date only, no notes/player IDs). */
+  scrimsReportDays: ScrimsReportDay[];
   liveOverview: MonthlySummaryJson;
   savedOverview: MonthlyOverviewRecord | null;
+}
+
+export function buildScrimsReportDays(
+  transactions: Array<
+    Pick<TeamTransaction, "id" | "txn_type" | "category" | "amount" | "title" | "txn_date">
+  >,
+): ScrimsReportDay[] {
+  const byDate = new Map<string, ScrimsReportDay>();
+  for (const t of transactions) {
+    if (t.category !== "scrims") continue;
+    const amt = Number(t.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) continue;
+    let day = byDate.get(t.txn_date);
+    if (!day) {
+      day = { date: t.txn_date, total: 0, profit: 0, expense: 0, items: [] };
+      byDate.set(t.txn_date, day);
+    }
+    if (t.txn_type === "profit") day.profit += amt;
+    else day.expense += amt;
+    day.items.push({
+      id: t.id,
+      txn_type: t.txn_type,
+      amount: amt,
+      title: t.title,
+      txn_date: t.txn_date,
+    });
+  }
+  return Array.from(byDate.values())
+    .map((d) => ({
+      ...d,
+      profit: Number(d.profit.toFixed(2)),
+      expense: Number(d.expense.toFixed(2)),
+      total: Number((d.profit - d.expense).toFixed(2)),
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
 }
 
 export function computeFinanceTotals(
@@ -358,6 +396,7 @@ export async function loadPublicDashboard(
   });
 
   const emptyFinanceTotals = computeFinanceTotals([]);
+  const emptyScrimsReportDays: ScrimsReportDay[] = [];
 
   if (!isSupabaseConfigured()) {
     return {
@@ -376,6 +415,7 @@ export async function loadPublicDashboard(
         archives: [],
       }),
       financeTotals: emptyFinanceTotals,
+      scrimsReportDays: emptyScrimsReportDays,
       liveOverview: emptyOverview,
       savedOverview: null,
     };
@@ -389,9 +429,16 @@ export async function loadPublicDashboard(
     const txnsQuery = hasSecretKey()
       ? getServerSupabase()
           .from("team_transactions")
-          .select("txn_type, category, amount")
+          .select("id, txn_type, category, amount, title, txn_date")
+          .order("txn_date", { ascending: false })
+          .order("created_at", { ascending: false })
           .limit(2000)
-      : Promise.resolve({ data: [] as Pick<TeamTransaction, "txn_type" | "category" | "amount">[], error: null });
+      : Promise.resolve({
+          data: [] as Array<
+            Pick<TeamTransaction, "id" | "txn_type" | "category" | "amount" | "title" | "txn_date">
+          >,
+          error: null,
+        });
 
     const [settingsRes, playersRes, uploadsRes, archiveRes, savedRes, txnsRes] =
       await Promise.all([
@@ -437,6 +484,7 @@ export async function loadPublicDashboard(
           archives: [],
         }),
         financeTotals: emptyFinanceTotals,
+        scrimsReportDays: emptyScrimsReportDays,
         liveOverview: emptyOverview,
         savedOverview: null,
       };
@@ -456,9 +504,9 @@ export async function loadPublicDashboard(
       ? []
       : ((archiveRes.data || []) as DrillDailyArchive[]);
 
-    const financeTotals = txnsRes.error
-      ? emptyFinanceTotals
-      : computeFinanceTotals((txnsRes.data || []) as TeamTransaction[]);
+    const rawTxns = txnsRes.error ? [] : ((txnsRes.data || []) as TeamTransaction[]);
+    const financeTotals = computeFinanceTotals(rawTxns);
+    const scrimsReportDays = buildScrimsReportDays(rawTxns);
 
     const todayUploads = uploads.filter((u) => u.drill_date === today);
 
@@ -502,6 +550,7 @@ export async function loadPublicDashboard(
       todayUploadsByPlayer,
       calendarDays,
       financeTotals,
+      scrimsReportDays,
       liveOverview,
       savedOverview,
     };
@@ -523,6 +572,7 @@ export async function loadPublicDashboard(
         archives: [],
       }),
       financeTotals: emptyFinanceTotals,
+      scrimsReportDays: emptyScrimsReportDays,
       liveOverview: emptyOverview,
       savedOverview: null,
     };

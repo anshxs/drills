@@ -211,6 +211,22 @@ export interface FinanceTotals {
   count: number;
 }
 
+export interface ScrimsReportItem {
+  id: string;
+  txn_type: TransactionType;
+  amount: number;
+  title: string;
+  txn_date: string;
+}
+
+export interface ScrimsReportDay {
+  date: string;
+  total: number;
+  profit: number;
+  expense: number;
+  items: ScrimsReportItem[];
+}
+
 export const DEFAULT_TEAM_SETTINGS: TeamSettings = {
   id: 1,
   team_name: "Glenn Esports",
